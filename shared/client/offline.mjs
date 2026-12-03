@@ -87,10 +87,10 @@ export function createOfflineStore({store,databaseName,crypto=globalThis.crypto,
     while(rows.length>=maxEntries||total>maxBytes){const row=rows.shift();if(!row)break;total-=row.ciphertext.byteLength;await store.cacheRemove(row.id)}
     if(active(s))await store.cachePut({id,account,namespace,iv,ciphertext,createdAt:Date.now()})
   }
-  async function readResponse(account,url){
+  async function readResponse(account,url,{maxAge=ttl}={}){
     const s=session;if(!store.cacheGet||!s||s.account!==account)return null
     const row=await store.cacheGet(cacheId(account,url))
-    if(!row||!active(s)||Date.now()-row.createdAt>ttl)return null
+    if(!row||!active(s)||Date.now()-row.createdAt>maxAge)return null
     try{
       const value=await decode(s,row);if(!active(s))return null
       return new Response(value.body,{status:200,headers:{'Content-Type':value.mime,...restoreHeaders(value),'Cache-Control':'no-store'}})

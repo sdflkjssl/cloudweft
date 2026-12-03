@@ -5,10 +5,14 @@
   "license": "MIT",
   "type": "commonjs",
   "exports": {
-    "./offline": "./shared/client/offline.mjs"
+    "./offline": "./shared/client/offline.mjs",
+    "./shell-cache": "./shared/client/shell-cache.js",
+    "./sealed-state": "./shared/client/sealed-state.mjs"
   },
   "files": [
     "shared/client/offline.mjs",
+    "shared/client/shell-cache.js",
+    "shared/client/sealed-state.mjs",
     "LICENSE"
   ],
   "scripts": {
