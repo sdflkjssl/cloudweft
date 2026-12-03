@@ -1,7 +1,6 @@
 """CloudWeft status emblems and desktop actions for GNOME Files.
 
-Uses python3-nautilus (the official Nautilus Python extension bridge), Rclone's
-existing local VFS metadata, and Apache-2.0 emblem SVGs from Wusel.
+Uses python3-nautilus, native provider metadata and Apache-2.0 Wusel emblems.
 """
 import os
 import subprocess
@@ -23,6 +22,8 @@ EMBLEMS = {
     "online-only": "wusel-emblem-cloud",
     "cached": "wusel-emblem-cached",
     "modified": "wusel-emblem-modified",
+    "pinned": "wusel-emblem-pinned",
+    "conflict": "wusel-emblem-sync-error",
 }
 
 
@@ -58,18 +59,21 @@ class CloudWeftExtension(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuPr
         if not paths:
             return []
 
-        label = "CloudWeft · 下载到本地缓存" if os.environ.get("LANG", "").startswith("zh") \
-                else "CloudWeft · Download to local cache"
-        item = Nautilus.MenuItem(
-            name="CloudWeft::DownloadToCache",
-            label=label,
-            tip="Download content through the existing Rclone VFS cache",
-            icon="folder-download",
+        chinese = os.environ.get("LANG", "").startswith("zh")
+        choices = (
+            ("pin", "永久离线保留", "Always keep offline", "folder-download"),
+            ("unpin", "取消离线固定", "Unpin offline copy", "folder"),
+            ("evict", "释放本地空间", "Free local space", "edit-clear"),
         )
-        item.connect("activate", self._on_download, tuple(paths), tuple(files))
-        return [item]
+        items = []
+        for action, zh, en, icon in choices:
+            item = Nautilus.MenuItem(name="CloudWeft::"+action,
+                label=zh if chinese else en, tip=zh if chinese else en, icon=icon)
+            item.connect("activate", self._on_action, action, tuple(paths), tuple(files))
+            items.append(item)
+        return items
 
-    def _on_download(self, _item, paths, files):
+    def _on_action(self, _item, action_name, paths, files):
         runtime = Path.home() / ".local/share/cloudweft"
         log_path = runtime / "logs" / "desktop-actions.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -77,7 +81,7 @@ class CloudWeftExtension(GObject.GObject, Nautilus.InfoProvider, Nautilus.MenuPr
         try:
             with log_path.open("ab") as log:
                 subprocess.Popen(
-                    ["/usr/bin/python3", str(action), "download", *paths],
+                    ["/usr/bin/python3", str(action), action_name, *paths],
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,

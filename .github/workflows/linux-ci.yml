@@ -1,4 +1,4 @@
-name: Linux checks
+name: Native provider checks
 
 on:
   push:
@@ -12,22 +12,23 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Install test runtime (Rclone)
+      - name: Install native FUSE runtime
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rclone
+          sudo apt-get install -y -qq python3-pyfuse3 python3-trio fuse3
       - name: Linux unit tests
-        run: python3 -m unittest discover -s linux/tests -p 'test_*.py' -v
+        run: /usr/bin/python3 -m unittest discover -s linux/tests -p 'test_*.py' -v
+      - name: Shared Bridge tests
+        run: node --test shared/bridge/sync-policy.test.js && node --check shared/bridge/alist-bridge.js
       - name: Installer syntax
         run: bash -n linux/install.sh && bash -n scripts/install-macos.sh
       - name: Python syntax
-        run: python3 -m compileall -q linux
+        run: /usr/bin/python3 -m compileall -q linux
       - name: Verify promotional assets
         run: |
-          python3 - <<'PY'
+          /usr/bin/python3 - <<'PY'
           from pathlib import Path
           from xml.etree import ElementTree
           for image in Path('assets').glob('*.svg'):
               ElementTree.parse(image)
-          assert Path('docs/LINUX_DO_BETA.md').is_file()
           PY

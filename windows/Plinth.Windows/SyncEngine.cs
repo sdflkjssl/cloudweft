@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -15,6 +16,9 @@ namespace Plinth.Windows
         private readonly string _root;
         private readonly string _providerId;
         private readonly DavClient _dav;
+        private readonly SyncJournal _journal;
+        private Timer _retryTimer;
+        private readonly HashSet<string> _processing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly object _mapLock = new object();
         private readonly Dictionary<string, string> _relativeToId =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -38,6 +42,7 @@ namespace Plinth.Windows
             _root = Path.GetFullPath(root);
             _providerId = providerId;
             _dav = dav;
+            _journal = new SyncJournal(_root, providerId);
             _relativeToId[string.Empty] = string.Empty;
         }
 
@@ -49,6 +54,7 @@ namespace Plinth.Windows
             RegisterSyncRoot();
             Connect();
             StartWatcher();
+            _retryTimer = new Timer(delegate { ReplayPending(); }, null, 1000, 15000);
             Log("connected: " + _root);
         }
 
@@ -81,7 +87,9 @@ namespace Plinth.Windows
 
                 NativeCfApi.SyncPolicies policies = new NativeCfApi.SyncPolicies();
                 policies.StructSize = (uint)NativeCfApi.SizeOf<NativeCfApi.SyncPolicies>();
-                policies.Hydration = new NativeCfApi.HydrationPolicy { Primary = 2, Modifier = 0 };
+                // CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED:
+                // Windows may release only in-sync placeholders.
+                policies.Hydration = new NativeCfApi.HydrationPolicy { Primary = 2, Modifier = 4 };
                 policies.Population = new NativeCfApi.PopulationPolicy { Primary = 2, Modifier = 0 };
                 policies.InSync = 0;
                 policies.HardLink = 0;
@@ -165,6 +173,7 @@ namespace Plinth.Windows
                 }
 
                 TransferPlaceholders(info, parentRelative, valid);
+                foreach (DavEntry entry in valid) _journal.Observe(entry.Id, entry.Etag, false);
                 Log("listed " + DisplayRelative(parentRelative) + ": " + valid.Count + " item(s)");
             }
             catch (Exception ex)
@@ -276,10 +285,17 @@ namespace Plinth.Windows
                     throw new InvalidOperationException("FETCH_DATA without file identity.");
                 string relative = ObserveCallbackIdentity(info, id);
 
+                DavEntry observed = _dav.Stat(id);
+                if (observed == null || observed.Size != info.FileSize)
+                    throw new IOException("Remote metadata changed; refresh the placeholder before opening");
+                string previous = _journal.Version(id);
+                if (!string.IsNullOrEmpty(previous) && previous != observed.Etag && (offset != 0 || length != info.FileSize))
+                    throw new IOException("Refusing to mix content from different versions");
                 using (DavReadStream remote = _dav.OpenRead(id, offset, length))
                 {
                     TransferData(info, remote.Stream, offset, length);
                 }
+                _journal.Observe(id, observed.Etag, true);
                 Log("hydrated " + DisplayRelative(relative) +
                     " [" + offset + "," + length + "]");
             }
@@ -373,7 +389,7 @@ namespace Plinth.Windows
             try
             {
                 ObserveCallbackIdentity(info, id);
-                if (!string.IsNullOrEmpty(id)) _dav.Delete(id);
+                if (!string.IsNullOrEmpty(id)) _dav.Delete(id, _journal.Version(id));
                 RemoveCached(id);
                 Log("deleted " + id);
             }
@@ -401,7 +417,7 @@ namespace Plinth.Windows
 
                 if (!targetInScope)
                 {
-                    _dav.Delete(id);
+                    _dav.Delete(id, _journal.Version(id));
                     RemoveCached(id);
                     Log("moved out of sync root " + oldRelative);
                 }
@@ -411,7 +427,9 @@ namespace Plinth.Windows
                     string parentRelative = NormalizeRelative(Path.GetDirectoryName(targetRelative) ?? string.Empty);
                     string name = Path.GetFileName(targetRelative);
                     string parentId = EnsureIdForRelative(parentRelative);
-                    _dav.Move(id, parentId, name);
+                    _dav.Move(id, parentId, name, _journal.Version(id));
+                    DavEntry moved = _dav.Stat(id);
+                    if (moved != null) _journal.Observe(id, moved.Etag, true);
                     MoveCachedPrefix(oldRelative, targetRelative);
                     Log("moved " + oldRelative + " -> " + targetRelative);
                 }
@@ -625,19 +643,39 @@ namespace Plinth.Windows
             QueueLocalChange(eventArgs.FullPath);
         }
 
+        private void ReplayPending()
+        {
+            try
+            {
+                foreach (string path in _journal.Retryable())
+                {
+                    lock (_pendingLock)
+                    {
+                        if (_processing.Contains(path)) continue;
+                    }
+                    QueueLocalChange(path);
+                }
+            }
+            catch (Exception ex) { Log("journal replay failed: " + ex.Message); }
+        }
+
         private void QueueLocalChange(string fullPath)
         {
             string normalized;
             try { normalized = Path.GetFullPath(fullPath); }
             catch { return; }
 
-            bool startWorker = false;
+            try
+            {
+                if (RelativeFromFullPath(normalized).Length == 0 || _journal.IsConflict(normalized)) return;
+                _journal.Enqueue(normalized);
+            }
+            catch (Exception ex) { Log("cannot persist local sync intent: " + ex.Message); return; }
             lock (_pendingLock)
             {
-                startWorker = !_pendingLocalChanges.ContainsKey(normalized);
                 _pendingLocalChanges[normalized] = DateTime.UtcNow;
+                if (!_processing.Add(normalized)) return;
             }
-            if (!startWorker) return;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -656,11 +694,19 @@ namespace Plinth.Windows
                     break;
                 }
 
-                ProcessLocalChangeWithRetry(normalized);
+                bool completed = ProcessLocalChangeWithRetry(normalized);
+                bool changedAgain;
+                lock (_pendingLock)
+                {
+                    changedAgain = _pendingLocalChanges.ContainsKey(normalized);
+                    _processing.Remove(normalized);
+                    if (completed && !changedAgain) _journal.Complete(normalized);
+                }
+                if (changedAgain && !_journal.IsConflict(normalized)) QueueLocalChange(normalized);
             });
         }
 
-        private void ProcessLocalChangeWithRetry(string fullPath)
+        private bool ProcessLocalChangeWithRetry(string fullPath)
         {
             Exception last = null;
             for (int attempt = 0; attempt < 5; attempt++)
@@ -668,7 +714,20 @@ namespace Plinth.Windows
                 try
                 {
                     ProcessLocalChange(fullPath);
-                    return;
+                    return true;
+                }
+                catch (WebException ex)
+                {
+                    using (HttpWebResponse response = ex.Response as HttpWebResponse)
+                    {
+                        if (response != null && (int)response.StatusCode == 412)
+                        {
+                            _journal.Conflict(fullPath);
+                            Log("sync conflict; local file retained: " + fullPath);
+                            return false;
+                        }
+                    }
+                    last = ex;
                 }
                 catch (IOException ex)
                 {
@@ -690,7 +749,8 @@ namespace Plinth.Windows
             }
 
             if (last != null)
-                Log("local sync failed for " + fullPath + ": " + last.Message);
+                Log("local sync pending for " + fullPath + ": " + last.Message);
+            return false;
         }
 
         private void ProcessLocalChange(string fullPath)
@@ -719,7 +779,9 @@ namespace Plinth.Windows
                     id,
                     EnsureIdForRelative(ParentRelative(relative)),
                     Path.GetFileName(relative),
-                    fullPath);
+                    fullPath,
+                    _journal.Version(id));
+                _journal.Observe(updated.Id, updated.Etag, true);
                 Cache(updated.Id, relative);
                 MarkInSync(fullPath, isDirectory);
                 Log("uploaded changes " + relative);
@@ -734,6 +796,7 @@ namespace Plinth.Windows
                 created = _dav.PutFile(string.Empty, parentId, Path.GetFileName(relative), fullPath);
 
             ConvertToPlaceholder(fullPath, isDirectory, created.Id);
+            _journal.Observe(created.Id, created.Etag, true);
             Cache(created.Id, relative);
             Log("uploaded new " + relative);
         }
@@ -960,6 +1023,7 @@ namespace Plinth.Windows
 
         public void Dispose()
         {
+            if (_retryTimer != null) { _retryTimer.Dispose(); _retryTimer = null; }
             if (_watcher != null)
             {
                 _watcher.EnableRaisingEvents = false;

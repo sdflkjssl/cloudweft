@@ -14,7 +14,7 @@
 
 <img src="assets/cloudweft-architecture.png" alt="CloudWeft 三平台技术结构" width="100%">
 
-AList 统一管理云盘驱动、账号认证和 WebDAV 访问；CloudWeft 在不同操作系统中使用相应的原生文件系统机制，实现文件浏览、按需下载、修改写回及同步状态展示。
+三个平台共用 `shared/bridge`，负责网盘适配、文件身份、版本校验和覆盖前快照。各平台通过操作系统文件系统接口提供按需下载、缓存和本地修改写回。
 
 ## 平台支持
 
@@ -22,9 +22,9 @@ AList 统一管理云盘驱动、账号认证和 WebDAV 访问；CloudWeft 在�
 |---|---|---|---|
 | Windows | Explorer | Cloud Files API（CFAPI） | [Windows 指南](docs/windows.md) |
 | macOS | Finder | Apple File Provider | [macOS 指南](docs/macos.md) |
-| Linux | Nautilus | Rclone FUSE/VFS + Nautilus 扩展 | [Linux 指南](docs/linux.md) |
+| Linux | Nautilus | 原生 FUSE3 + Nautilus 扩展 | [Linux 指南](docs/linux.md) |
 
-三个平台共享 AList 网盘驱动。文件在打开时按需读取，本地保存后写回网盘。Windows 和 macOS 使用系统原生文件提供程序；Linux 通过 Rclone 文件系统挂载及 Nautilus 扩展集成。
+三个平台通过同一 Bridge 使用 AList 网盘驱动。Windows 和 macOS 由系统管理占位符与本地内容，Linux 使用独立的 FUSE3 文件提供程序及持久化本地缓存。
 
 ## Linux 桌面预览
 
@@ -32,7 +32,7 @@ AList 统一管理云盘驱动、账号认证和 WebDAV 访问；CloudWeft 在�
 
 <sub>功能示意图，非 Nautilus 实机截图。</sub>
 
-Nautilus 扩展展示云端、已缓存和待上传状态，并提供「下载到本地缓存」右键菜单。AList 中的每个存储映射为 `~/CloudWeft` 下的独立目录。
+Nautilus 扩展展示在线、已缓存、已固定、待上传和冲突状态，提供永久离线保留、取消固定及释放本地空间操作。AList 中的每个存储映射为 `~/CloudWeft` 下的独立目录。
 
 ## 安装
 
@@ -52,11 +52,11 @@ Linux 安装脚本自动检查依赖、部署 AList 和用户级 systemd 服务�
 
 ## 验证与支持
 
-Linux 单元测试：`python3 -m unittest discover -s linux/tests -p 'test_*.py'`；独立 FUSE 集成测试：`python3 linux/tests/integration.py`。集成测试会短暂重启用户级挂载服务，运行前应确保没有正在写入的文件。技术说明及问题记录见 [GitHub Issues](https://github.com/sdflkjssl/cloudweft/issues) 和各平台指南。
+Linux 单元测试：`python3 -m unittest discover -s linux/tests -p 'test_*.py'`；独立 FUSE 集成测试：`python3 linux/tests/integration.py`。集成测试启动独立 AList、Bridge 和临时 FUSE 挂载，不修改正式网盘。技术说明及问题记录见 [GitHub Issues](https://github.com/sdflkjssl/cloudweft/issues) 和各平台指南。
 
 ## 许可证与来源
 
-CloudWeft 主体采用 [MIT](LICENSE) 许可证。macOS File Provider 含基于 [plinth](https://github.com/ytomasch/plinth) 的 MIT 代码；AList、Rclone 和 Wusel 等分别遵循其许可证。依赖来源见 [第三方组件声明](docs/third-party-notices.md) 和 [Wusel 图标许可证](linux/nautilus/APACHE-2.0.txt)。为兼容既有安装，Windows 同步根目录与 macOS File Provider 标识保留原值。
+CloudWeft 主体采用 [MIT](LICENSE) 许可证。macOS File Provider 含基于 [plinth](https://github.com/ytomasch/plinth) 的 MIT 代码；AList、pyfuse3 和 Wusel 等分别遵循其许可证。依赖来源见 [第三方组件声明](docs/third-party-notices.md) 和 [Wusel 图标许可证](linux/nautilus/APACHE-2.0.txt)。为兼容既有安装，Windows 同步根目录与 macOS File Provider 标识保留原值。
 
 ## 友情链接
 

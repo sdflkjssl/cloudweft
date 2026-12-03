@@ -8,41 +8,8 @@ import UniformTypeIdentifiers
 /// volume icon. That presentation is the entire reason a File Provider extension
 /// exists — a WebDAV mount can work perfectly and still not look like a drive.
 final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
-    // MARK: - Materialized (downloaded) item tracking
-    // Decorations (checkmark) need to know which items are downloaded locally.
-    private static let downloadedLock = NSLock()
-    nonisolated(unsafe) private static var downloadedIDsByProvider: [String: Set<String>] = [:]
-
-    private static func downloadedKey(_ providerID: String) -> String {
-        "downloadedIDs.\(providerID)"
-    }
-
-    static func isDownloaded(_ id: String, providerID: String) -> Bool {
-        downloadedLock.lock()
-        defer { downloadedLock.unlock() }
-        if downloadedIDsByProvider[providerID] == nil {
-            let defaults = UserDefaults(suiteName: Credentials.appGroup)
-            downloadedIDsByProvider[providerID] = Set(
-                defaults?.stringArray(forKey: downloadedKey(providerID)) ?? []
-            )
-        }
-        return downloadedIDsByProvider[providerID]?.contains(id) == true
-    }
-
-    static func markDownloaded(_ id: String, providerID: String) {
-        downloadedLock.lock()
-        if downloadedIDsByProvider[providerID] == nil {
-            let defaults = UserDefaults(suiteName: Credentials.appGroup)
-            downloadedIDsByProvider[providerID] = Set(
-                defaults?.stringArray(forKey: downloadedKey(providerID)) ?? []
-            )
-        }
-        let inserted = downloadedIDsByProvider[providerID, default: []].insert(id).inserted
-        let snapshot = Array(downloadedIDsByProvider[providerID] ?? [])
-        downloadedLock.unlock()
-        guard inserted else { return }
-        UserDefaults(suiteName: Credentials.appGroup)?.set(snapshot, forKey: downloadedKey(providerID))
-    }
+    // Finder owns materialization, pinning and eviction state. Do not maintain
+    // a second, monotonically growing set of historical downloads.
 
     private let domain: NSFileProviderDomain
     private let provider: DriveProvider?
@@ -113,17 +80,19 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         let providerID = providerID
         Task {
             do {
+                guard let before = try await client.stat(.id(identifier.rawValue)) else {
+                    throw DavError.notFound
+                }
+                if let requestedVersion, requestedVersion.contentVersion != Data(before.etag.utf8) {
+                    throw NSFileProviderError(.versionNoLongerAvailable)
+                }
                 let url = try await client.download(id: identifier.rawValue)
-                let entry = try await client.stat(.id(identifier.rawValue))
-                Self.markDownloaded(identifier.rawValue, providerID: providerID)
-                // NOTE: do NOT signal .workingSet here. The extension answers the
-                // working set with an empty enumerator (per the FileProvider
-                // contract), so signalling it makes the system re-enumerate it,
-                // see nothing, and treat every item as remotely deleted —
-                // wiping local placeholders. The checkmark appears on the next
-                // natural enumeration instead.
-                let item: NSFileProviderItem? = entry.map { DriveItem(entry: $0, providerID: providerID) }
-                done(url, item, nil)
+                guard let entry = try await client.stat(.id(identifier.rawValue)),
+                      entry.etag == before.etag else {
+                    try? FileManager.default.removeItem(at: url)
+                    throw NSFileProviderError(.versionNoLongerAvailable)
+                }
+                done(url, DriveItem(entry: entry, providerID: providerID), nil)
             } catch {
                 done(nil, nil, Self.translate(error, identifier: identifier))
             }
@@ -256,6 +225,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         let newParentIdentifier = item.parentItemIdentifier
         let newParent = newParentIdentifier == .rootContainer ? "" : newParentIdentifier.rawValue
         let newName = item.filename
+        let base = String(data: version.contentVersion, encoding: .utf8) ?? ""
 
         // 🔴 Fields this provider cannot store, reported as STILL PENDING rather
         // than silently swallowed. The header defines the completion handler's
@@ -283,12 +253,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                     // and renamed after.
                     if wantsRename || wantsMove {
                         latest = try await client.move(
-                            id: id, toParent: newParent, name: newName, overwrite: true)
+                            id: id, toParent: newParent, name: newName, overwrite: false, baseVersion: base)
                     }
-                    latest = try await client.put(.id(id), from: newContents)
+                    latest = try await client.put(.id(id), from: newContents, baseVersion: latest?.etag ?? base)
                 } else if wantsRename || wantsMove {
                     latest = try await client.move(
-                        id: id, toParent: newParent, name: newName, overwrite: true)
+                        id: id, toParent: newParent, name: newName, overwrite: false, baseVersion: base)
                 }
 
                 // Metadata-only changes the backend does not persist still need a
@@ -349,7 +319,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                         }
                     }
                 }
-                try await client.delete(id: id)
+                try await client.delete(id: id, baseVersion: String(data: version.contentVersion, encoding: .utf8) ?? "")
                 done(nil)
             } catch {
                 done(Self.translate(error, identifier: identifier))
@@ -405,8 +375,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                                           : detail])
             case 404:
                 return identifier.map(missing) ?? NSFileProviderError(.noSuchItem)
-            case 405, 412:
+            case 405, 409:
                 return NSFileProviderError(.filenameCollision)
+            case 412:
+                return NSError(domain: NSFileProviderErrorDomain,
+                               code: NSFileProviderError.cannotSynchronize.rawValue,
+                               userInfo: [NSLocalizedDescriptionKey: "Remote version changed. Local edits are retained."])
             case 507:
                 return NSFileProviderError(.insufficientQuota)
             default:

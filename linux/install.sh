@@ -49,17 +49,26 @@ if command -v apt-get >/dev/null; then
     command -v python3 >/dev/null || DEPENDENCIES+=(python3)
     command -v curl >/dev/null || DEPENDENCIES+=(curl)
     command -v tar >/dev/null || DEPENDENCIES+=(tar)
-    command -v rclone >/dev/null || DEPENDENCIES+=(rclone)
+    command -v node >/dev/null || DEPENDENCIES+=(nodejs)
+    /usr/bin/python3 -c 'import pyfuse3,trio' >/dev/null 2>&1 || DEPENDENCIES+=(python3-pyfuse3 python3-trio)
+    command -v fuser >/dev/null || DEPENDENCIES+=(psmisc)
     command -v fusermount3 >/dev/null || DEPENDENCIES+=(fuse3)
     if (("${#DEPENDENCIES[@]}" > 0)); then
         sudo apt-get update -qq
         DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -qq "${DEPENDENCIES[@]}"
     fi
 fi
-for command in python3 curl tar rclone fusermount3 systemctl; do
+for command in python3 curl tar node fusermount3 systemctl fuser; do
     command -v "$command" >/dev/null || { echo "Missing dependency: $command" >&2; exit 1; }
 done
+/usr/bin/python3 -c 'import pyfuse3,trio'
 mkdir -p "$DATA" "$ALIST_DATA" "$HOME/.local/bin" "$SERVICES" "$HOME/CloudWeft"
+# Do not retire active legacy mounts before checking pending data and open handles.
+if [[ -f "$SERVICES/cloudweft-linux.service" ]] && grep -q 'Rclone FUSE' "$SERVICES/cloudweft-linux.service"; then
+    /usr/bin/python3 "$ROOT/linux/legacy_migration.py"
+    systemctl --user stop cloudweft-linux.service
+    /usr/bin/python3 "$ROOT/linux/legacy_migration.py"
+fi
 chmod 700 "$DATA" "$ALIST_DATA"
 
 if command -v nautilus >/dev/null; then
@@ -130,11 +139,30 @@ UMask=0077
 WantedBy=default.target
 UNIT
 
-cat > "$SERVICES/cloudweft-linux.service" <<UNIT
+NODE="$(command -v node)"
+cat > "$SERVICES/cloudweft-bridge.service" <<UNIT
 [Unit]
-Description=CloudWeft Linux cloud files (AList and Rclone FUSE)
+Description=CloudWeft shared AList Bridge
 After=network-online.target cloudweft-alist.service
 Wants=cloudweft-alist.service network-online.target
+
+[Service]
+Type=simple
+Environment="FP_DATA_DIR=$DATA"
+ExecStart="$NODE" "$ROOT/shared/bridge/alist-bridge.js"
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target
+UNIT
+
+cat > "$SERVICES/cloudweft-linux.service" <<UNIT
+[Unit]
+Description=CloudWeft Linux native file provider
+After=network-online.target cloudweft-bridge.service
+Wants=cloudweft-bridge.service network-online.target
 
 [Service]
 Type=simple
@@ -165,7 +193,7 @@ cat > "$DESKTOP" <<UNIT
 [Desktop Entry]
 Type=Application
 Name=CloudWeft
-Comment=Cloud files powered by AList and Rclone
+Comment=CloudWeft native cloud files
 Exec=nautilus "$HOME/CloudWeft"
 Icon=folder-remote
 Terminal=false
@@ -188,7 +216,8 @@ if command -v nautilus >/dev/null && python3 -c 'import gi;gi.require_version("N
     done
     # Nautilus loads extensions at startup. A new window after this point
     # sees native emblems; no command-line window is launched by menus.
-    nautilus -q >/dev/null 2>&1 || true
+    # Leave existing user windows open. The extension is refreshed on next
+    # Nautilus start; the native filesystem changes independently.
 fi
 
 systemctl --user daemon-reload
@@ -203,7 +232,10 @@ curl -fsS --max-time 5 http://127.0.0.1:5244/ping | grep -qx pong || {
     echo "AList did not start; inspect: journalctl --user -u cloudweft-alist" >&2
     exit 1
 }
-systemctl --user enable --now cloudweft-linux.service
+systemctl --user enable cloudweft-bridge.service
+systemctl --user restart cloudweft-bridge.service
+systemctl --user enable cloudweft-linux.service
+systemctl --user restart cloudweft-linux.service
 # Retire only the launcher and bookmark created by the old experimental
 # installer. Leave any unrelated Plinth application and user files intact.
 LEGACY_DESKTOP="$HOME/.local/share/applications/plinth.desktop"

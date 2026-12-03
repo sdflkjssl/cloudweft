@@ -14,9 +14,9 @@ This project does not link, embed, or derive from AList. AList runs as a separat
 
 AList remains subject to its own AGPL-3.0 license. CloudWeft's bootstrap scripts download the official AList binary and run it as a runtime dependency; use and redistribution must follow AList's own license.
 
-## Rclone (MIT)
+## pyfuse3 (LGPL-2.0-or-later)
 
-The Linux frontend uses the independent [Rclone](https://github.com/rclone/rclone) FUSE/VFS runtime for caching, on-demand reads, and write-back. CloudWeft does not distribute a modified Rclone binary.
+The Linux frontend uses the system-installed [pyfuse3](https://github.com/libfuse/pyfuse3) bindings for FUSE3. The shared Bridge owns file identity and cloud operations.
 
 ## Wusel emblem artwork (Apache-2.0)
 
@@ -24,7 +24,7 @@ Linux Nautilus status emblems reuse SVG assets from [Wusel](https://github.com/i
 
 ## Node.js (MIT)
 
-The bridge at `macos/server/alist-bridge.js` runs on Node.js.
+The shared Bridge at `shared/bridge/alist-bridge.js` runs on Node.js.
 
 ## Windows Cloud Files API
 

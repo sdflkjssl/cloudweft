@@ -34,7 +34,7 @@ class NautilusExtensionTest(unittest.TestCase):
             extension = plugin.CloudWeftExtension()
             self.assertEqual(extension.update_file_info(file), Nautilus.OperationResult.COMPLETE)
             self.assertEqual(file.emblems, ["wusel-emblem-cached"])
-            self.assertEqual(len(extension.get_file_items([file])), 1)
+            self.assertEqual(len(extension.get_file_items([file])), 3)
 
     def test_files_outside_mount_have_no_menu(self):
         file = self.FakeFile()

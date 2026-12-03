@@ -36,26 +36,25 @@ def files_under(paths: list[str]):
             raise FileNotFoundError(absolute)
 
 
-def hydrate(file_path: str) -> int:
-    total = 0
-    with open(file_path, "rb", buffering=0) as source:
-        while True:
-            block = source.read(1024 * 1024)
-            if not block:
-                break
-            total += len(block)
-    LOG.info("Cached %d bytes: %s", total, file_path)
-    return total
+def hydrate(file_path: str, action: str = "pin") -> int:
+    if action in ("pin", "download"):
+        os.setxattr(file_path, "user.cloudweft.pin", b"1")
+        return os.stat(file_path).st_size
+    if action == "unpin":
+        os.setxattr(file_path, "user.cloudweft.pin", b"0")
+    elif action == "evict":
+        os.setxattr(file_path, "user.cloudweft.evict", b"1")
+    return 0
 
 
-def download(paths: list[str], max_workers: int = 6) -> tuple[int, int]:
+def download(paths: list[str], max_workers: int = 6, action: str = "pin") -> tuple[int, int]:
     downloaded = 0
     failures = 0
     tasks: set[concurrent.futures.Future] = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         try:
             for path in files_under(paths):
-                tasks.add(executor.submit(hydrate, path))
+                tasks.add(executor.submit(hydrate, path, action))
                 if len(tasks) >= max_workers * 3:
                     done, tasks = concurrent.futures.wait(tasks,
                         return_when=concurrent.futures.FIRST_COMPLETED)
@@ -79,7 +78,7 @@ def download(paths: list[str], max_workers: int = 6) -> tuple[int, int]:
 
 def main():
     parser = argparse.ArgumentParser(description="CloudWeft desktop file actions")
-    parser.add_argument("command", choices=["download", "status"])
+    parser.add_argument("command", choices=["download", "pin", "unpin", "evict", "status"])
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -88,11 +87,12 @@ def main():
             print((cache_status.state(path, is_directory=Path(path).is_dir())
                    or "outside") + "\t" + path)
         return
-    bytes_downloaded, errors = download(args.paths)
+    bytes_downloaded, errors = download(args.paths, action=args.command)
     if shutil.which("notify-send") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         title = "CloudWeft"
-        message = (f"{errors} file(s) could not be downloaded" if errors
-                   else f"Downloaded {bytes_downloaded:,} bytes to local cache")
+        message = (f"{errors} file(s) failed" if errors else
+                   {"download": "Available offline", "pin": "Available offline",
+                    "unpin": "Offline pin removed", "evict": "Local space released"}[args.command])
         try:
             subprocess.run(["notify-send", "--app-name=CloudWeft", title, message],
                            timeout=3, check=False)

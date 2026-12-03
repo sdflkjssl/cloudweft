@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const catalogPath = path.join(__dirname, '..', 'Shared', 'providers.json');
+const catalogPath = path.join(__dirname, '..', '..', 'macos', 'Shared', 'providers.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
 const providers = new Map(catalog.providers.map((provider) => [provider.id, provider]));
 

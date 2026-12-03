@@ -201,9 +201,14 @@ actor DavClient {
     /// URL to a real file precisely because documents can be enormous, and
     /// reading one into memory would defeat that.
     @discardableResult
-    func put(_ ref: Ref, from local: URL) async throws -> DavEntry {
+    func put(_ ref: Ref, from local: URL, baseVersion: String? = nil) async throws -> DavEntry {
         var request = try authorizedRequest(ref, method: "PUT")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        if let baseVersion {
+            request.setValue(baseVersion, forHTTPHeaderField: "X-CloudWeft-Base-Version")
+        } else {
+            request.setValue("*", forHTTPHeaderField: "If-None-Match")
+        }
         let (data, response) = try await session.upload(for: request, fromFile: local)
         try check(response, data)
         return try await confirm(ref)
@@ -211,14 +216,16 @@ actor DavClient {
 
     @discardableResult
     func mkcol(_ ref: Ref) async throws -> DavEntry {
-        let request = try authorizedRequest(ref, method: "MKCOL")
+        var request = try authorizedRequest(ref, method: "MKCOL")
+        request.setValue("*", forHTTPHeaderField: "If-None-Match")
         let (data, response) = try await session.data(for: request)
         try check(response, data)
         return try await confirm(ref)
     }
 
-    func delete(id: String) async throws {
-        let request = try authorizedRequest(.id(id), method: "DELETE")
+    func delete(id: String, baseVersion: String) async throws {
+        var request = try authorizedRequest(.id(id), method: "DELETE")
+        request.setValue(baseVersion, forHTTPHeaderField: "X-CloudWeft-Base-Version")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw DavError.malformedResponse }
         // Already gone is the outcome the caller wanted. Treating 404 as failure
@@ -234,8 +241,9 @@ actor DavClient {
     /// and a rename does not move an inode. That is the whole reason identity
     /// stopped being the path.
     @discardableResult
-    func move(id: String, toParent parent: String, name: String, overwrite: Bool) async throws -> DavEntry {
+    func move(id: String, toParent parent: String, name: String, overwrite: Bool, baseVersion: String) async throws -> DavEntry {
         var request = try authorizedRequest(.id(id), method: "MOVE")
+        request.setValue(baseVersion, forHTTPHeaderField: "X-CloudWeft-Base-Version")
         let destination: Ref = parent.isEmpty ? .rootChild(name: name)
                                               : .child(parent: parent, name: name)
         request.setValue(url(for: destination).absoluteString, forHTTPHeaderField: "Destination")

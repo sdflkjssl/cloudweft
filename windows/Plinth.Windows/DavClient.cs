@@ -94,6 +94,7 @@ namespace Plinth.Windows
         internal DavEntry CreateDirectory(string parentId, string name)
         {
             HttpWebRequest request = Request(ChildUri(parentId, name), "MKCOL");
+            request.Headers["If-None-Match"] = "*";
             using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
             {
                 int code = (int)response.StatusCode;
@@ -103,18 +104,22 @@ namespace Plinth.Windows
             return FindChild(parentId, name);
         }
 
-        internal DavEntry PutFile(string id, string parentId, string name, string localPath)
+        internal DavEntry PutFile(string id, string parentId, string name, string localPath, string baseVersion = null)
         {
             Uri destination = string.IsNullOrEmpty(id) ? ChildUri(parentId, name) : IdUri(id);
-            FileInfo file = new FileInfo(localPath);
             HttpWebRequest request = Request(destination, "PUT");
             request.ContentType = "application/octet-stream";
-            request.ContentLength = file.Length;
-            using (Stream output = request.GetRequestStream())
-            using (FileStream input = File.Open(localPath, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete))
+            if (string.IsNullOrEmpty(id)) request.Headers["If-None-Match"] = "*";
+            else
             {
-                input.CopyTo(output, 1024 * 1024);
+                if (string.IsNullOrEmpty(baseVersion)) throw new InvalidOperationException("Missing observed base version");
+                request.Headers["X-CloudWeft-Base-Version"] = baseVersion;
+            }
+            using (FileStream input = File.Open(localPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                request.ContentLength = input.Length;
+                using (Stream output = request.GetRequestStream())
+                    input.CopyTo(output, 1024 * 1024);
             }
             using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
             {
@@ -165,9 +170,11 @@ namespace Plinth.Windows
             return new DavReadStream(response, stream, effective);
         }
 
-        internal void Delete(string id)
+        internal void Delete(string id, string baseVersion)
         {
+            if (string.IsNullOrEmpty(baseVersion)) throw new InvalidOperationException("Missing observed base version");
             HttpWebRequest request = Request(IdUri(id), "DELETE");
+            request.Headers["X-CloudWeft-Base-Version"] = baseVersion;
             try
             {
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
@@ -189,11 +196,13 @@ namespace Plinth.Windows
             }
         }
 
-        internal void Move(string id, string parentId, string name)
+        internal void Move(string id, string parentId, string name, string baseVersion)
         {
+            if (string.IsNullOrEmpty(baseVersion)) throw new InvalidOperationException("Missing observed base version");
             HttpWebRequest request = Request(IdUri(id), "MOVE");
+            request.Headers["X-CloudWeft-Base-Version"] = baseVersion;
             request.Headers["Destination"] = ChildUri(parentId, name).AbsoluteUri;
-            request.Headers["Overwrite"] = "T";
+            request.Headers["Overwrite"] = "F";
             using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
             {
                 int code = (int)response.StatusCode;

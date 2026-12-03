@@ -22,7 +22,7 @@ body:
     id: versions
     attributes:
       label: Versions / 版本
-      description: OS, desktop environment, Nautilus / Explorer / Finder, Rclone and AList version where applicable
+      description: OS, desktop environment, Nautilus / Explorer / Finder, CloudWeft Bridge and AList version where applicable
     validations:
       required: true
   - type: textarea

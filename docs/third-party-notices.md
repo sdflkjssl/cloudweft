@@ -14,9 +14,9 @@ macOS FileProvider 代码（`macos/Extension`、`macos/App`）基于 Amur Labs L
 
 AList 仍受其自身 AGPL-3.0 许可证约束。CloudWeft 安装脚本下载官方 AList 二进制并作为运行时依赖启动；使用和分发时应遵守 AList 自身许可证。
 
-## Rclone（MIT）
+## pyfuse3（LGPL-2.0-or-later）
 
-Linux 前端使用独立的 [Rclone](https://github.com/rclone/rclone) FUSE/VFS 进程管理缓存、按需读取及写回。Rclone 由用户系统提供，CloudWeft 不包含修改后的 Rclone 发行包。
+Linux 前端通过系统安装的 [pyfuse3](https://github.com/libfuse/pyfuse3) 与 FUSE3 交互。文件身份与云端操作由共享 Bridge 管理。
 
 ## Wusel 图标（Apache-2.0）
 
@@ -24,7 +24,7 @@ Linux Nautilus 状态角标复用 [Wusel](https://github.com/itbh-at/wusel) 的 
 
 ## Node.js（MIT）
 
-bridge（`macos/server/alist-bridge.js`）运行于 Node.js。
+共享 Bridge（`shared/bridge/alist-bridge.js`）运行于 Node.js。
 
 ## Windows Cloud Files API
 

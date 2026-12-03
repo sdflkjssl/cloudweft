@@ -23,6 +23,7 @@ $sources = @(
     (Join-Path $src "NativeCfApi.cs"),
     (Join-Path $src "DavClient.cs"),
     (Join-Path $src "SyncEngine.cs"),
+    (Join-Path $src "SyncJournal.cs"),
     (Join-Path $src "Program.cs")
 )
 

@@ -124,14 +124,4 @@ final class DriveItem: NSObject, NSFileProviderItem {
     }
 }
 
-// MARK: - Decoration (OneDrive-style sync badges)
-
-extension DriveItem: NSFileProviderItemDecorating {
-    var decorations: [NSFileProviderItemDecorationIdentifier]? {
-        // 对勾 = 该文件已下载到本地（materialized）
-        if !isRoot && !isDirectory && FileProviderExtension.isDownloaded(id, providerID: providerID) {
-            return [NSFileProviderItemDecorationIdentifier("com.quarkpan.plinth.decoration.synced")]
-        }
-        return nil
-    }
-}
+// Finder provides the authoritative download and eviction state for replicated items.
