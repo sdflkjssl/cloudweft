@@ -4,17 +4,30 @@
 
 **Your cloud storage, right in your file manager.**
 
-**CloudWeft is a cross-platform cloud filesystem integration for Windows, macOS and Linux.** Connect AList-backed cloud drives to native file managers for on-demand reads and cloud write-back.
+**CloudWeft is an open-source cloud filesystem for Windows, macOS and Linux.** It turns AList-backed storage into files you can access directly in Explorer, Finder and Nautilus, with on-demand reads, local caching and cloud write-back.
 
 [中文](README.md) · [Windows guide](docs/windows.en.md) · [macOS guide](docs/macos.md) · [Linux guide](docs/linux.md)
 
 </div>
 
+## What CloudWeft contributes
+
+AList provides authentication and remote storage access. CloudWeft develops the filesystem and synchronization layer that integrates cloud files into the operating system's native file lifecycle, making remote content usable by local applications without requiring an upfront download of an entire drive.
+
+| Core contribution | CloudWeft implementation |
+|---|---|
+| Shared cross-platform filesystem protocol | The [Shared Bridge](shared/bridge/) centralizes remote operations, persistent file identities, version preconditions and pre-overwrite snapshots across operating systems. |
+| Native operating-system integration | [Windows CFAPI](windows/Plinth.Windows/) implements Explorer placeholders, on-demand transfers and local write-back; [macOS File Provider](macos/Extension/) extends upstream plinth with multi-drive and synchronization support; [Linux FUSE3](linux/) provides CloudWeft's filesystem adapter and Nautilus status and offline actions. |
+| On-demand access and offline management | On-demand reads, local caching and write-back. The persistent Linux cache supports per-file offline pinning, safe eviction, ranged reads and recovery after restart. |
+| Consistency and data protection | Shared version preconditions, pre-overwrite snapshots, persistent pending-upload state and retries protect local edits when conflicts are detected. |
+
+CloudWeft's primary development contributions are its shared Bridge and native filesystem integrations. AList supplies storage drivers and authentication; plinth provides the upstream macOS foundation; pyfuse3 supplies Linux FUSE bindings; Wusel supplies selected status icons. Their attribution and licenses are retained.
+
 ## How it works
 
 <img src="assets/cloudweft-architecture.png" width="100%" alt="CloudWeft cross-platform architecture">
 
-AList provides storage drivers and authentication. All three platforms use the shared Bridge in `shared/bridge` for file identity, cloud operations, version checks and pre-overwrite snapshots. All three platforms support directory browsing, on-demand file access and local modifications written back to the cloud.
+AList provides storage drivers and authentication. All three platforms use the shared Bridge in `shared/bridge` for file identity, cloud operations, version checks and pre-overwrite snapshots. All three platforms support directory browsing, on-demand access and local write-back. The updated version-protection path has been tested in an isolated Linux mount. Live Baidu and Quark mounts have passed upload, overwrite, eviction, re-download, rename and deletion tests; native Windows and macOS regression tests of the latest revision remain outstanding. Direct concurrent edits outside CloudWeft may still race when the underlying provider does not support atomic conditional writes.
 
 ## Platform support
 
@@ -50,7 +63,7 @@ The Linux installer checks dependencies, configures AList and user-level systemd
 
 ## Validation and support
 
-Linux unit tests: `python3 -m unittest discover -s linux/tests -p 'test_*.py'`. Isolated FUSE integration test: `python3 linux/tests/integration.py`. The integration test starts an independent AList, Bridge and temporary mount without touching production storage. See [GitHub Issues](https://github.com/sdflkjssl/cloudweft/issues).
+Linux unit tests: `/usr/bin/python3 -m unittest discover -s linux/tests -p 'test_*.py'`. Shared Bridge tests: `node --test shared/bridge/sync-policy.test.js`. Isolated FUSE integration test: `/usr/bin/python3 linux/tests/integration.py`. The integration test starts an independent AList, Bridge and temporary mount without touching production storage. See [GitHub Issues](https://github.com/sdflkjssl/cloudweft/issues).
 
 ## License and attribution
 

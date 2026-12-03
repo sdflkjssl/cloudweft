@@ -48,7 +48,12 @@ class Bridge:
 
     def entries(self, item="", depth=1):
         with self.request("PROPFIND", self.url(item), headers={"Depth": str(depth)}) as response:
-            xml = ET.fromstring(response.read())
+            rows = self.parse_entries(response.read())
+        return [entry for entry in rows if depth == 0 or entry.id != item]
+
+    @staticmethod
+    def parse_entries(data):
+        xml = ET.fromstring(data)
         result = []
         for row in xml.findall(DAV + "response"):
             prop = row.find(DAV + "propstat/" + DAV + "prop")
@@ -62,8 +67,7 @@ class Bridge:
             entry = Entry(val("fileid"), val("parentid"), name,
                           prop.find(DAV + "resourcetype/" + DAV + "collection") is not None,
                           int(val("getcontentlength") or 0), modified, val("getetag"))
-            if depth == 0 or entry.id != item:
-                result.append(entry)
+            result.append(entry)
         return result
 
     def stat(self, item):
@@ -97,12 +101,27 @@ class Bridge:
             pass
         return self.stat(item)
 
-    def create(self, parent, name, directory):
-        method = "MKCOL" if directory else "PUT"
-        with self.request(method, self.url(parent, name), headers={"If-None-Match": "*"},
-                          body=None if directory else b""):
+    def upload_new(self, parent, name, source: Path):
+        with source.open("rb") as file, self.request("PUT", self.url(parent, name),
+                headers={"If-None-Match": "*", "Content-Type": "application/octet-stream",
+                         "Content-Length": str(source.stat().st_size)}, body=file):
             pass
-        return next(e for e in self.entries(parent) if e.name == name)
+        return self.child(parent, name)
+
+    def child(self, parent, name):
+        # Confirm the actual remote identity using Depth:0, avoiding a stale parent listing.
+        with self.request("PROPFIND", self.url(parent, name), headers={"Depth": "0"}) as response:
+            rows = self.parse_entries(response.read())
+        if len(rows) != 1 or not rows[0].id or rows[0].name != name:
+            raise OSError("Bridge did not confirm the new item")
+        return rows[0]
+
+    def create(self, parent, name, directory):
+        if not directory:
+            raise ValueError("Files are created from their real local content")
+        with self.request("MKCOL", self.url(parent, name), headers={"If-None-Match": "*"}):
+            pass
+        return self.child(parent, name)
 
     def remove(self, item, version):
         with self.request("DELETE", self.url(item),

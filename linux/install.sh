@@ -63,6 +63,9 @@ for command in python3 curl tar node fusermount3 systemctl fuser; do
 done
 /usr/bin/python3 -c 'import pyfuse3,trio'
 mkdir -p "$DATA" "$ALIST_DATA" "$HOME/.local/bin" "$SERVICES" "$HOME/CloudWeft"
+# Desktop indexers should not recursively hydrate an on-demand cloud tree.
+# Keep this local marker outside the mounted storage instances.
+touch "$HOME/CloudWeft/.trackerignore"
 # Do not retire active legacy mounts before checking pending data and open handles.
 if [[ -f "$SERVICES/cloudweft-linux.service" ]] && grep -q 'Rclone FUSE' "$SERVICES/cloudweft-linux.service"; then
     /usr/bin/python3 "$ROOT/linux/legacy_migration.py"

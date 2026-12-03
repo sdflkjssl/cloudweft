@@ -90,16 +90,22 @@ def main():
             assert (target/"hello.txt").read_text()=="original"
             (target/"hello.txt").write_text("offline edit")
             assert os.getxattr(target/"hello.txt","user.cloudweft.status")==b"modified"
+            (target/"offline-new.txt").write_text("created offline")
+            assert os.getxattr(target/"offline-new.txt","user.cloudweft.status")==b"modified"
+            assert not (source/"offline-new.txt").exists()
             # Remount while the bridge is down: persistent content and metadata survive.
             subprocess.run(["fusermount3","-u",str(target)],check=True)
             mount.wait(10)
             mount=start(mount_args)
             wait(lambda:os.path.ismount(target))
             assert (target/"hello.txt").read_text()=="offline edit"
-            print("PASS pinned offline read, edit, process restart",flush=True)
+            assert (target/"offline-new.txt").read_text()=="created offline"
+            print("PASS pinned offline read, edit, local create, process restart",flush=True)
             bridge=start(bridge_args,bridge_env)
             wait(lambda:client.storages())
             wait(lambda:(source/"hello.txt").read_text()=="offline edit")
+            wait(lambda:(source/"offline-new.txt").read_text()=="created offline")
+            wait(lambda:os.getxattr(target/"offline-new.txt","user.cloudweft.status")==b"cached")
             wait(lambda:os.getxattr(target/"hello.txt","user.cloudweft.status")==b"pinned")
             os.setxattr(target/"hello.txt","user.cloudweft.pin",b"0")
             os.setxattr(target/"hello.txt","user.cloudweft.evict",b"1")

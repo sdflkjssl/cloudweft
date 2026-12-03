@@ -129,15 +129,7 @@ class Provider(pyfuse3.Operations):
         else:
             raise OSError(errno.EEXIST, "File already exists")
         row = self.cache.create(parent, name, False)
-        # Newly created file is known empty; establish local content without
-        # depending on eventual remote GET visibility.
-        if row["size"] != 0:
-            raise OSError(errno.EIO, "New file is not empty")
-        file = self.cache.file(row)
-        with file.open("wb") as out:
-            out.flush()
-            os.fsync(out.fileno())
-        self.cache.update(row["ino"], cached=1)
+        # Local creation is already durable; defer remote PUT until release.
         return self.open_sync(row["ino"], flags), self.attr(self.cache.item(row["ino"]))
 
     async def create(self, parent_inode, name, mode, flags, ctx):

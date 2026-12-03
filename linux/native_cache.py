@@ -9,6 +9,8 @@ import errno
 import os
 import sqlite3
 import time
+import uuid
+import logging
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -97,9 +99,14 @@ class Cache:
                 entries = self.bridge.entries(row["id"])
                 observed = {entry.id for entry in entries}
                 for entry in entries:
+                    local = self.db.execute("SELECT * FROM items WHERE parent=? AND name=? AND present=1 AND id LIKE 'local-%'",
+                                            (row["id"], entry.name)).fetchone()
+                    if local:
+                        self.update(local["ino"], conflict=1)
+                        continue
                     self.observe(entry)
                 for old in self.db.execute("SELECT * FROM items WHERE parent=? AND ino!=1 AND present=1", (row["id"],)).fetchall():
-                    if old["id"] not in observed:
+                    if old["id"] not in observed and not old["id"].startswith("local-"):
                         if old["dirty"] or old["pinned"] or old["conflict"]:
                             self.update(old["ino"], conflict=1)
                         else:
@@ -188,16 +195,23 @@ class Cache:
         if not row["dirty"] or row["conflict"]:
             return False
         try:
-            updated = self.bridge.upload(row["id"], self.file(row), row["base_version"])
-            self.update(ino, dirty=0, base_version=None, conflict=0, retries=0, next_retry=0,
+            if row["id"].startswith("local-"):
+                updated = self.bridge.upload_new(row["parent"], row["name"], self.file(row))
+            else:
+                updated = self.bridge.upload(row["id"], self.file(row), row["base_version"])
+            if updated.size != self.file(row).stat().st_size:
+                raise OSError("Remote size does not match uploaded content")
+            self.update(ino, id=updated.id, dirty=0, base_version=None, conflict=0, retries=0, next_retry=0,
                         size=updated.size, modified=updated.modified, version=updated.version)
             return True
         except HTTPError as exc:
-            if exc.code in (404, 412):
+            logging.warning("Write-back rejected for inode %s: HTTP %s %s", ino, exc.code,
+                            exc.read(512).decode(errors="replace"))
+            if exc.code in (404, 409, 412):
                 self.update(ino, conflict=1)
                 return False
-        except (OSError, URLError, TimeoutError):
-            pass
+        except (OSError, URLError, TimeoutError, ValueError) as exc:
+            logging.warning("Write-back pending for inode %s: %s", ino, exc)
         tries = row["retries"] + 1
         self.update(ino, retries=tries, next_retry=time.time()+min(300, 2**min(tries,8)))
         return False
@@ -208,13 +222,28 @@ class Cache:
 
     def create(self, parent, name, directory):
         row = self.item(parent)
-        entry = self.bridge.create(row["id"], name, directory)
-        return self.observe(entry)
+        if directory:
+            return self.observe(self.bridge.create(row["id"], name, True))
+        # POSIX create precedes the first write. Keep the new inode and bytes
+        # locally until close, then conditionally create the actual cloud file.
+        with self.db:
+            cursor = self.db.execute("""INSERT INTO items(id,parent,name,directory,size,modified,version,cached,dirty)
+                                        VALUES(?,?,?,?,?,?,?,?,?)""",
+                                     ("local-"+uuid.uuid4().hex,row["id"],name,0,0,int(time.time()),"",1,1))
+            ino = cursor.lastrowid
+            with self.file({"ino":ino}).open("xb") as out:
+                out.flush()
+                os.fsync(out.fileno())
+        return self.item(ino)
 
     def remove(self, parent, name, directory):
         row = self.find(parent, name)
         if bool(row["directory"]) != directory:
             raise OSError(errno.ENOTDIR if directory else errno.EISDIR, "Wrong item type")
+        if row["id"].startswith("local-") and not row["conflict"]:
+            self.update(row["ino"], present=0, dirty=0, cached=0)
+            self.file(row).unlink(missing_ok=True)
+            return
         if row["dirty"] or row["conflict"]:
             raise OSError(errno.EBUSY, "Pending local data")
         if directory and self.children(row["ino"]):

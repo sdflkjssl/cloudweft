@@ -142,6 +142,11 @@ function forward(provider, req, res, method, relPath, extraHeaders = {}) {
   if (!authorization) return send(res, 503, 'AList admin credential is not configured');
   const u = new URL(relToURL(provider, relPath));
   const headers = { Authorization: authorization, ...extraHeaders };
+  if (method === 'PUT' && req) {
+    for (const key of ['content-length','content-type']) {
+      if (req.headers[key] !== undefined) headers[key] = req.headers[key];
+    }
+  }
   const upstream = http.request(u, { method, headers }, (downstream) => {
     const responseHeaders = {
       'Content-Type': downstream.headers['content-type'] || 'application/octet-stream',
@@ -704,7 +709,11 @@ const server = http.createServer(async (req, res) => {
       if (rejection) return send(res, rejection, 'Remote version changed; local data retained');
       if (req.method === 'PUT' && current !== null && req.headers['x-cloudweft-base-version']) {
         try {
+          const previousSize = (probe.xml.match(/<D:getcontentlength>(\d+)<\/D:getcontentlength>/) || [])[1];
           await snapshot(path.join(DATA_DIR, 'snapshots'), provider.mountPath + '/' + destRel, current, async () => {
+            // Some cloud providers cannot download zero-byte objects. Their
+            // authoritative metadata already establishes the complete content.
+            if (previousSize === '0') return Readable.from([]);
             let response;
             if (provider.downloadStrategy === 'parallel_direct') {
               const link = await alistFileLink(provider, destRel);
@@ -756,7 +765,7 @@ const server = http.createServer(async (req, res) => {
       if (target === null && !(parentDir !== null && name)) return send(res, 409, 'No parent');
       const destRel = target || (parentDir ? parentDir + '/' + name : name);
       if (!destRel) return send(res, 409, 'No parent');
-      if (provider.driver === 'BaiduNetdisk') {
+      if (['BaiduNetdisk', 'Quark'].includes(provider.driver)) {
         try {
           await alistUpload(provider, req, destRel);
           return send(res, target === null ? 201 : 204, target === null ? 'Created' : '');

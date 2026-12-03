@@ -4,11 +4,24 @@
 
 **云盘，在文件管理器里。**
 
-**CloudWeft 是跨平台开源云文件管理工具，完整覆盖 Windows、macOS 和 Linux。** 通过 AList 将夸克、百度等网盘直接接入系统原生文件管理器，支持按需读取文件并将本地修改写回云端。
+**CloudWeft（云织）是面向 Windows、macOS 和 Linux 的开源云文件系统。** 它将 AList 支持的网盘转化为可在 Explorer、Finder 和 Nautilus 中直接使用的云端文件，提供按需读取、本地缓存与修改写回。
 
 [English](README.en.md) · [Windows 安装](docs/windows.md) · [macOS 安装](docs/macos.md) · [Linux 安装](docs/linux.md)
 
 </div>
+
+## CloudWeft 的贡献
+
+AList 已解决各网盘的授权与远端访问问题。CloudWeft 在此基础上开发跨平台云文件系统，将远端存储接入操作系统的文件生命周期，使用户能够像操作普通本地文件一样使用云端内容，同时按需占用磁盘空间。
+
+| 核心贡献 | CloudWeft 的实现 |
+|---|---|
+| 跨平台共享文件系统协议 | 在 [Shared Bridge](shared/bridge/) 中统一远端操作、持久化文件身份、版本校验及覆盖前快照，减少不同操作系统之间的业务实现差异。 |
+| 操作系统原生集成 | [Windows CFAPI](windows/Plinth.Windows/) 实现 Explorer 占位符、按需数据传输和本地变更写回；[macOS File Provider](macos/Extension/) 在上游 plinth 基础上扩展多网盘与同步能力；[Linux FUSE3](linux/) 实现自有文件系统适配与 Nautilus 状态、离线操作。 |
+| 按需访问与离线管理 | 支持文件按需下载、缓存与写回。Linux 持久化缓存支持逐文件离线固定、安全释放空间、大文件范围读取及重启后恢复。 |
+| 数据一致性与安全 | 共享版本前置检查、覆盖前版本快照、本地待上传日志和失败重试，检测冲突时保留本地编辑。 |
+
+CloudWeft 的主要开发工作位于共享 Bridge 和操作系统适配层。AList 提供云盘驱动与授权，plinth 提供 macOS File Provider 的上游基础，pyfuse3 提供 Linux 的 FUSE 接口，Wusel 提供部分状态图标。项目保留各组件的来源及许可证。
 
 ## 工作原理
 
@@ -24,7 +37,7 @@
 | macOS | Finder | Apple File Provider | [macOS 指南](docs/macos.md) |
 | Linux | Nautilus | 原生 FUSE3 + Nautilus 扩展 | [Linux 指南](docs/linux.md) |
 
-三个平台通过同一 Bridge 使用 AList 网盘驱动。Windows 和 macOS 由系统管理占位符与本地内容，Linux 使用独立的 FUSE3 文件提供程序及持久化本地缓存。
+三个平台通过同一 Bridge 使用 AList 网盘驱动。Windows 和 macOS 由系统管理占位符与本地内容，Linux 使用 CloudWeft 的 FUSE3 文件提供程序及持久化本地缓存。新版跨平台版本保护在 Linux 上已完成隔离挂载验证，百度及夸克的实际上传、覆盖、释放缓存、重新下载、重命名和删除测试均已通过；Windows、macOS 新版系统级回归仍待完成。网盘驱动缺少原子条件写入时，来自网盘网站的并发修改仍可能产生竞争条件。
 
 ## Linux 桌面预览
 
@@ -52,7 +65,7 @@ Linux 安装脚本自动检查依赖、部署 AList 和用户级 systemd 服务�
 
 ## 验证与支持
 
-Linux 单元测试：`python3 -m unittest discover -s linux/tests -p 'test_*.py'`；独立 FUSE 集成测试：`python3 linux/tests/integration.py`。集成测试启动独立 AList、Bridge 和临时 FUSE 挂载，不修改正式网盘。技术说明及问题记录见 [GitHub Issues](https://github.com/sdflkjssl/cloudweft/issues) 和各平台指南。
+Linux 单元测试：`/usr/bin/python3 -m unittest discover -s linux/tests -p 'test_*.py'`；共享 Bridge 测试：`node --test shared/bridge/sync-policy.test.js`；独立 FUSE 集成测试：`/usr/bin/python3 linux/tests/integration.py`。集成测试启动独立 AList、Bridge 和临时 FUSE 挂载，不修改正式网盘。技术说明及问题记录见 [GitHub Issues](https://github.com/sdflkjssl/cloudweft/issues) 和各平台指南。
 
 ## 许可证与来源
 
