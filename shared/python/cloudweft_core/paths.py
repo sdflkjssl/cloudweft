@@ -2,7 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote
+from .journal import file_digest
 
 def segments(relative):
     if not isinstance(relative,str) or "\x00" in relative or "\\" in relative:
@@ -18,8 +18,7 @@ class PathStore:
         self.root=tuple(segments(root))
 
     def url(self,relative=""):
-        parts=(*self.root,*segments(relative))
-        return self.bridge.url()+("/"+"/".join(quote(part,safe="") for part in parts) if parts else "")
+        return self.bridge.path_url("/".join((*self.root,*segments(relative))))
 
     def _child(self,parent,name):
         try:
@@ -30,33 +29,43 @@ class PathStore:
                 return None
             raise
 
+    def _stat_parts(self,parts):
+        try:
+            return self.bridge.stat_path("/".join(parts))
+        except HTTPError as error:
+            if error.code==404:
+                error.close()
+                return None
+            raise
+
     def _directory(self,parts,create=False):
-        parent=""
-        for name in parts:
-            entry=self._child(parent,name)
-            if entry is None:
-                if not create:return None
-                try:
-                    entry=self.bridge.create(parent,name,True)
-                except HTTPError as error:
-                    if error.code not in (405,409,412):raise
-                    entry=self._child(parent,name)
-                    if entry is None:raise
-            if not entry.directory:
-                raise NotADirectoryError(name)
-            parent=entry.id
-        return parent
+        if not parts:return ""
+        entry=self._stat_parts(parts)
+        if entry is None:
+            if not create:return None
+            parent=self._directory(parts[:-1],create=True)
+            try:
+                entry=self.bridge.create(parent,parts[-1],True)
+            except HTTPError as error:
+                if error.code not in (405,409,412):raise
+                entry=self._child(parent,parts[-1])
+                if entry is None:raise
+                error.close()
+        if not entry.directory:raise NotADirectoryError("/".join(parts))
+        return entry.id
 
     def stat(self,relative):
-        parts=(*self.root,*segments(relative))
-        if not parts:return self.bridge.stat("")
-        parent=self._directory(parts[:-1])
-        return None if parent is None else self._child(parent,parts[-1])
+        return self._stat_parts((*self.root,*segments(relative)))
 
     def ensure_directory(self,relative=""):
         return self._directory((*self.root,*segments(relative)),create=True)
 
-    def put(self,source: Path,relative,*,base_version=None,replace_observed=False):
+    def _verified(self,entry,source):
+        if entry.size!=source.stat().st_size:return False
+        if entry.size and self.bridge.content_digest(entry.id)!=file_digest(source):return False
+        return self.bridge.stat(entry.id).version==entry.version
+
+    def put(self,source: Path,relative,*,base_version=None,replace_observed=False,verify_content=False):
         """Create conditionally; replace only an explicit or freshly observed version.
 
         A consumer must opt into replacing the currently observed replica. For
@@ -73,9 +82,16 @@ class PathStore:
             if old.directory:raise IsADirectoryError(relative)
             if base_version is None and not replace_observed:
                 raise FileExistsError(relative)
+            if verify_content and replace_observed and base_version is None and old.size==source.stat().st_size:
+                # Reconcile an ambiguous prior upload before sending another copy.
+                if self._verified(old,source):
+                    return old
             updated=self.bridge.upload(old.id,source,old.version if replace_observed and base_version is None else base_version)
         if updated.size!=source.stat().st_size:
             raise OSError("Remote content size does not match submitted revision")
+        if verify_content:
+            if not self._verified(updated,source):
+                raise OSError("Remote content could not be verified")
         return updated
 
     def move(self,source,destination):

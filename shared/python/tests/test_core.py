@@ -19,6 +19,14 @@ class MemoryBridge:
         self.rows={}
         self.counter=0
     def url(self):return "http://localhost/dav/s1"
+    def path_url(self,relative=""):return self.url()+("/"+relative if relative else "")
+    def stat_path(self,relative):
+        parent=""
+        row=None
+        for name in segments(relative):
+            row=self.child(parent,name)
+            parent=row.id
+        return row
     def child(self,parent,name):
         try:return self.rows[(parent,name)]
         except KeyError:raise HTTPError(self.url(),404,"Not found",{},None)

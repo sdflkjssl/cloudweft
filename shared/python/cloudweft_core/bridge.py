@@ -2,6 +2,7 @@
 from __future__ import annotations
 import base64
 import email.utils
+import hashlib
 import json
 import os
 import shutil
@@ -38,6 +39,28 @@ class Bridge:
         if name is not None:
             parts.append(name)
         return self.base + "/dav/" + "/".join(quote(p, safe="") for p in parts)
+
+    def path_url(self, relative=""):
+        from .paths import segments
+        parts=segments(relative)
+        if parts and parts[0]==".id":raise ValueError("Reserved protocol locator")
+        return self.url()+("/"+"/".join(quote(part,safe="") for part in parts) if parts else "")
+
+    def stat_path(self, relative=""):
+        from .paths import segments
+        parts=segments(relative)
+        with self.request("PROPFIND",self.path_url(relative),headers={"Depth":"0"}) as response:
+            rows=self.parse_entries(response.read())
+        if len(rows)!=1 or (parts and (not rows[0].id or rows[0].name!=parts[-1])) or (not parts and rows[0].id):
+            raise OSError("Bridge returned an unexpected path identity")
+        return rows[0]
+
+    def content_digest(self,item):
+        digest=hashlib.sha256()
+        with self.request("GET",self.url(item)) as response:
+            for block in iter(lambda:response.read(1024*1024),b""):
+                digest.update(block)
+        return digest.hexdigest()
 
     def request(self, method, url, *, headers=None, body=None):
         return urlopen(Request(url, method=method, data=body,
@@ -134,4 +157,6 @@ class Bridge:
                           headers={"Destination": self.url(parent, name), "Overwrite": "F",
                                    "X-CloudWeft-Base-Version": version}):
             pass
-        return next(e for e in self.entries(parent) if e.id == item)
+        updated=self.child(parent,name)
+        if updated.id!=item:raise OSError("Bridge changed identity during move")
+        return updated
