@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudweft-core"
+version = "0.1.0"
+description = "Business-neutral CloudWeft client primitives"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+
+[tool.setuptools.packages.find]
+where = ["shared/python"]
+include = ["cloudweft_core*"]

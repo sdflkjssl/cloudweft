@@ -226,9 +226,14 @@ function rewritePropfind(provider, state, xml, dirRel, depth) {
     const modified = (response.match(/<D:getlastmodified>([^<]*)<\/D:getlastmodified>/) || [])[1] || '';
     const etag = versionFor((response.match(/<D:getetag>([^<]*)<\/D:getetag>/) || [])[1] || '', modified, size);
 
+    // Dynamic storage routes expose their own stable namespace, including to
+    // ordinary path-oriented WebDAV consumers that resolve returned hrefs.
+    const publicHref = /^s[0-9]+$/.test(provider.id)
+      ? '/dav/' + provider.id + (rel ? '/' + rel.split('/').map(encodeURIComponent).join('/') : '') + (isDirectory ? '/' : '')
+      : href;
     parts.push([
       '  <D:response>',
-      `    <D:href>${xmlEscape(href)}</D:href>`,
+      `    <D:href>${xmlEscape(publicHref)}</D:href>`,
       '    <D:propstat>',
       '      <D:prop>',
       `        <D:resourcetype>${isDirectory ? '<D:collection/>' : ''}</D:resourcetype>`,
