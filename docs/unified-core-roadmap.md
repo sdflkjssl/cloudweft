@@ -18,6 +18,6 @@ The shared Bridge remains the authority for cloud-file identity and mutation pre
 | Discovery, AList administration, installation and configuration | Single source of truth, generated platform bindings | Pending |
 | Download and test lifecycle | Shared transfer policy and test fixtures, platform-specific execution | Pending |
 | Browser files | Device-local byte store and generic sync protocol | Pending; OPFS fallback and persistent key policy must be explicit |
-| Offline launch | Host-owned app shell caching and local unlock | Pending; do not cache private responses in a shared HTTP cache |
+| Offline launch | Host-owned app shell caching and local unlock | Shared hash-verified public shell cache and sealed local state implemented; consumer browser regression verifies disconnected reload, bad passphrase, valid local access, reconnection and revocation. Private responses never enter the public Cache API. |
 
 Do not retire existing journals until replay compatibility and restart recovery pass. Preserve pending content, snapshots and current identities. Application-specific rules and authorization are supplied by the consumer, and server-side authorization is checked on replay. A generic core test must use arbitrary sample namespaces and commands, with no dependency on a particular consumer.
