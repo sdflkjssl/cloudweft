@@ -12,6 +12,6 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test shared/client/offline.test.mjs shared/bridge/sync-policy.test.js"
+    "test": "node --test shared/client/*.test.mjs shared/bridge/*.test.js"
   }
 }

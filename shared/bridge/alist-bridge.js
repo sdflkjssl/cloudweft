@@ -8,9 +8,8 @@
 //   /dav/quark/...   -> AList /dav/quark/...
 //   /dav/baidu/...   -> AList /dav/baidu/...
 //
-// Each provider has an independent persisted id<->path map, so opaque File
-// Provider identifiers can overlap safely across domains. The old single-drive
-// /dav/... route is retained and defaults to Quark for upgrade compatibility.
+// Physical storage identity is shared across routes. Legacy opaque IDs are
+// compatibility projections onto that authority, not separate path maps.
 //
 // Provider authentication and storage configuration belong entirely to AList.
 // The loopback control API is read-only: Plinth only discovers whether a
@@ -71,66 +70,8 @@ function alistWebDAVAuthorization() {
 
 // --- Per-provider identity state --------------------------------------------
 
-class ProviderState {
-  constructor(provider) {
-    this.provider = provider;
-    // Preserve the original Quark id map verbatim so an upgrade does not change
-    // identifiers underneath the existing plinth-drive File Provider database.
-    const legacy = path.join(DATA_DIR, 'fp-idmap.json');
-    this.file = provider.id === 'quark' && fs.existsSync(legacy)
-      ? legacy
-      : path.join(DATA_DIR, `fp-idmap-${provider.id}.json`);
-    this.idToPath = new Map();
-    this.pathToId = new Map();
-    this.nextId = 1;
-    this.load();
-  }
-
-  load() {
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      this.idToPath = new Map(Object.entries(raw.idToPath || {}));
-      this.pathToId = new Map(Object.entries(raw.pathToId || {}));
-      this.nextId = raw.nextId || 1;
-    } catch {
-      this.idToPath = new Map();
-      this.pathToId = new Map();
-      this.nextId = 1;
-    }
-  }
-
-  save() {
-    try {
-      atomicJSON(this.file, {
-        idToPath: Object.fromEntries(this.idToPath),
-        pathToId: Object.fromEntries(this.pathToId),
-        nextId: this.nextId,
-      });
-    } catch (error) {
-      console.error(`[${this.provider.id}] idmap save failed:`, error.message);
-    }
-  }
-
-  idForPath(relPath) {
-    if (this.pathToId.has(relPath)) return this.pathToId.get(relPath);
-    const id = 'f' + (this.nextId++).toString(36);
-    this.idToPath.set(id, relPath);
-    this.pathToId.set(relPath, id);
-    return id;
-  }
-
-  forgetID(id) {
-    const rel = this.idToPath.get(id);
-    if (rel !== undefined) this.pathToId.delete(rel);
-    this.idToPath.delete(id);
-  }
-}
-
-const states = new Map();
-function stateFor(provider) {
-  if (!states.has(provider.id)) states.set(provider.id, new ProviderState(provider));
-  return states.get(provider.id);
-}
+const {IdentityRegistry}=require('./identity-registry');
+const identities=new IdentityRegistry(DATA_DIR);
 
 // --- AList WebDAV ------------------------------------------------------------
 
@@ -181,7 +122,10 @@ function propfindAndRewrite(provider, state, relPath, depth, callback) {
       if (downstream.statusCode !== 207) {
         return callback(null, downstream.statusCode || 500, xml);
       }
-      callback(rewritePropfind(provider, state, xml, relPath, depth), 207, null);
+      let rewritten;
+      try{rewritten=rewritePropfind(provider,state,xml,relPath,depth);}
+      catch(error){return callback(null,503,'Identity persistence failed');}
+      callback(rewritten,207,null);
     });
   });
   upstream.on('error', () => callback(null, 502, null));
@@ -266,11 +210,6 @@ async function discoverStorages(force = false) {
     const id = `s${Number(storage.id)}`;
     if (!/^s[1-9][0-9]*$/.test(id) || !storage.mount_path) continue;
     const profile = [...providers.values()].find(p => !/^s[0-9]+$/.test(p.id) && p.driver === storage.driver);
-    const prior = providers.get(id);
-    if (prior && prior.mountPath !== storage.mount_path) {
-      // Keep opaque IDs scoped to the same storage instance; relative paths survive mount-name changes.
-      states.delete(id);
-    }
     providers.set(id, { ...profile, id, driver: storage.driver, mountPath: storage.mount_path,
       displayName: String(storage.remark || '').trim() || storage.mount_path.split('/').filter(Boolean).pop() || id });
   }
@@ -286,16 +225,21 @@ function davRoute(pathname) {
   if (pathname !== DAV_PREFIX && !pathname.startsWith(DAV_PREFIX + '/')) return null;
   const rest = pathname.slice(DAV_PREFIX.length);
   const segments = rest.split('/').filter(Boolean);
+  if(segments.length&&/^s[0-9]+$/.test(segments[0])&&!providers.has(segments[0]))return null;
 
   let provider = defaultProvider;
   if (segments.length && providers.has(decodeURIComponent(segments[0]))) {
     provider = providers.get(decodeURIComponent(segments.shift()));
   }
 
+  const storage=/^s[0-9]+$/.test(provider.id)
+    ? providers.get(provider.id)
+    : [...providers.values()].find(p=>/^s[0-9]+$/.test(p.id)&&p.mountPath===provider.mountPath);
+  if(!storage)return null;
   return {
-    provider,
-    state: stateFor(provider),
-    providerPath: '/' + segments.join('/'),
+    provider:{...storage,id:provider.id},
+    state:identities.view(storage.id,provider.id),
+    providerPath:'/'+segments.join('/')
   };
 }
 
@@ -311,7 +255,7 @@ function resolve(state, providerPath) {
 
   if (parts[0] === '.id') {
     const id = parts[1];
-    const baseRel = state.idToPath.get(id);
+    const baseRel = state.resolveID(id);
     if (baseRel === undefined) return null;
     if (parts.length === 2) return { target: baseRel, parentDir: null, name: null };
     const name = parts.slice(2).join('/');
@@ -663,7 +607,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && suffix.length === 0) {
         const result = [];
         for (const provider of providers.values()) {
-          if (!ONLY_PROVIDER || provider.id === ONLY_PROVIDER) result.push(await providerStatus(provider));
+          if (!/^s[0-9]+$/.test(provider.id)&&(!ONLY_PROVIDER || provider.id === ONLY_PROVIDER)) result.push(await providerStatus(provider));
         }
         return sendJSON(res, 200, { providers: result });
       }
@@ -678,13 +622,12 @@ const server = http.createServer(async (req, res) => {
   }
 
   const dynamicID = /^\/dav\/(s[0-9]+)(?:\/|$)/.exec(url.pathname);
-  if (dynamicID) {
-    if (ONLY_PROVIDER) return send(res, 404, 'Not found');
-    try { await discoverStorages(); }
-    catch (error) { return send(res, 503, 'Storage discovery failed'); }
-    if (!providers.has(dynamicID[1])) return send(res, 404, 'Unknown storage');
-  }
-  const route = davRoute(url.pathname);
+  if(dynamicID&&ONLY_PROVIDER)return send(res,404,'Not found');
+  if(url.pathname!==DAV_PREFIX&&!url.pathname.startsWith(DAV_PREFIX+'/'))return send(res,404,'Not found');
+  try{await discoverStorages();}catch(error){return send(res,503,'Storage discovery failed');}
+  if(dynamicID&&!providers.has(dynamicID[1]))return send(res,404,'Unknown storage');
+  let route;
+  try{route=davRoute(url.pathname);}catch(error){return send(res,503,'Storage identity unavailable');}
   if (!route) return send(res, 404, 'Not found');
   const { provider, state, providerPath } = route;
   if (ONLY_PROVIDER && provider.id !== ONLY_PROVIDER) return send(res, 404, 'Not found');
@@ -696,7 +639,7 @@ const server = http.createServer(async (req, res) => {
   // Serialize mutations across aliases of the same AList storage. The lock is
   // retained until the upstream response finishes, including streaming PUTs.
   if (['PUT','DELETE','MOVE','MKCOL'].includes(req.method)) {
-    const release = await mutationLocks.acquire(provider.mountPath);
+    const release = await mutationLocks.acquire(state.storageId);
     if (res.destroyed) { release(); return; }
     let released = false;
     const unlock = () => { if (!released) { released = true; release(); } };
@@ -802,10 +745,8 @@ const server = http.createServer(async (req, res) => {
       if (target === '') return send(res, 403, 'Refusing to delete the root');
       if (provider.driver === 'BaiduNetdisk') {
         try {
-          await alistRemove(provider, target);
-          for (const [id, rel] of [...state.idToPath]) {
-            if (rel === target || rel.startsWith(target + '/')) state.forgetID(id);
-          }
+          await alistRemove(provider,target);
+          state.removePath(target);
           state.save();
           return send(res, 204, '');
         } catch (error) {
@@ -820,10 +761,8 @@ const server = http.createServer(async (req, res) => {
         headers: { Authorization: authorization },
       }, (downstream) => {
         if (downstream.statusCode && downstream.statusCode < 300) {
-          for (const [id, rel] of [...state.idToPath]) {
-            if (rel === target || rel.startsWith(target + '/')) state.forgetID(id);
-          }
-          state.save();
+          try{state.removePath(target);state.save();}
+          catch(error){downstream.resume();return send(res,503,'Remote deletion completed; identity persistence failed');}
         }
         downstream.resume();
         send(res, downstream.statusCode || 204, '');
@@ -840,11 +779,12 @@ const server = http.createServer(async (req, res) => {
       const rawDestination = req.headers.destination;
       if (!rawDestination) return send(res, 400, 'No Destination');
       const destinationURL = new URL(rawDestination, `http://${req.headers.host}`);
-      const destinationRoute = davRoute(destinationURL.pathname);
-      if (!destinationRoute || destinationRoute.provider.id !== provider.id) {
+      let destinationRoute;
+      try{destinationRoute=davRoute(destinationURL.pathname);}catch(error){return send(res,503,'Storage identity unavailable');}
+      if (!destinationRoute || destinationRoute.state.storageId !== state.storageId || (ONLY_PROVIDER&&destinationRoute.provider.id!==ONLY_PROVIDER)) {
         return send(res, 409, 'Cross-provider move is not supported');
       }
-      const destination = resolve(state, destinationRoute.providerPath);
+      const destination = resolve(destinationRoute.state, destinationRoute.providerPath);
       if (!destination) return send(res, 409, 'Bad Destination');
       const finalRel = destination.target
         || (destination.parentDir !== null
@@ -852,6 +792,7 @@ const server = http.createServer(async (req, res) => {
           : null);
       if (finalRel === null || finalRel === undefined) return send(res, 409, 'Bad Destination');
       if (target === finalRel) return send(res, 204, '');
+      if(!target||!finalRel||finalRel.startsWith(target+'/')||target.startsWith(finalRel+'/'))return send(res,409,'Invalid move');
       if ((req.headers.overwrite || 'T') === 'F') {
         const status = await new Promise(resolve => propfindAndRewrite(provider, state, finalRel, '0',
           (_xml, code) => resolve(code)));
@@ -859,20 +800,7 @@ const server = http.createServer(async (req, res) => {
         if (status !== 404) return send(res, 503, 'Cannot verify destination');
       }
 
-      const applyStateMove = () => {
-        const moves = [];
-        for (const [id, rel] of [...state.idToPath]) {
-          if (rel === target) moves.push([id, finalRel]);
-          else if (rel.startsWith(target + '/')) moves.push([id, finalRel + rel.slice(target.length)]);
-        }
-        for (const [id, rel] of moves) {
-          const oldRel = state.idToPath.get(id);
-          if (oldRel !== undefined) state.pathToId.delete(oldRel);
-          state.idToPath.set(id, rel);
-          state.pathToId.set(rel, id);
-        }
-        state.save();
-      };
+      const applyStateMove=()=>{state.movePath(target,finalRel);state.save();};
 
       if (provider.driver === 'BaiduNetdisk') {
         try {
@@ -893,7 +821,9 @@ const server = http.createServer(async (req, res) => {
         Overwrite: req.headers.overwrite || 'T',
       };
       const upstream = http.request(new URL(relToURL(provider, target)), { method: 'MOVE', headers }, (downstream) => {
-        if (downstream.statusCode && downstream.statusCode < 300) applyStateMove();
+        if (downstream.statusCode && downstream.statusCode < 300) {
+          try{applyStateMove();}catch(error){downstream.resume();return send(res,503,'Remote move completed; identity persistence failed');}
+        }
         downstream.resume();
         send(res, downstream.statusCode || 204, '');
       });

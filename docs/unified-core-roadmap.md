@@ -13,7 +13,7 @@ The shared Bridge remains the authority for cloud-file identity and mutation pre
 | Browser operation journal and cache | Shared encrypted scoped store, consumer-supplied validation and replay | Core extracted and adopted by the first consumer; encrypted envelope compatibility tested |
 | Version tokens | One Bridge comparison rule; exact DAV tokens at clients | Compatibility with legacy stripped strong ETags; weak tokens remain distinct |
 | Linux state projection | One function for FUSE and Nautilus | Shared implementation and regression for missing dirty content |
-| File identity aliases | Canonical storage identity, stable legacy aliases | Design pending compatibility migration; never renumber existing file IDs |
+| File identity aliases | Canonical storage identity, stable legacy aliases | One canonical storage map per Bridge, with stable legacy ID projections and tombstones; conflicting legacy IDs, rename/delete and restart tested against real isolated AList. Separate Bridge instances still need one configured authority. |
 | File protocol and task state | Shared client core, thin system bindings | Python client moved to reusable package; path-oriented binding and immutable revision journal share the existing Bridge. Swift and C# consolidation pending. |
 | Discovery, AList administration, installation and configuration | Single source of truth, generated platform bindings | Pending |
 | Download and test lifecycle | Shared transfer policy and test fixtures, platform-specific execution | Pending |

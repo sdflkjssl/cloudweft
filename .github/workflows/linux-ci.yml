@@ -19,7 +19,7 @@ jobs:
       - name: Linux unit tests
         run: /usr/bin/python3 -m unittest discover -s linux/tests -p 'test_*.py' -v
       - name: Shared Bridge tests
-        run: node --test shared/bridge/sync-policy.test.js && node --check shared/bridge/alist-bridge.js
+        run: npm test && node --check shared/bridge/alist-bridge.js && /usr/bin/python3 -m unittest discover -s shared/python/tests
       - name: Installer syntax
         run: bash -n linux/install.sh && bash -n scripts/install-macos.sh
       - name: Python syntax

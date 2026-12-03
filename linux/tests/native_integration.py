@@ -43,6 +43,7 @@ def main():
         source=root/"source"; source.mkdir()
         target=root/"mount"; target.mkdir()
         (source/"hello.txt").write_text("original")
+        (source/"alias-source.txt").write_text("alias fixture")
         (source/"folder").mkdir()
         (source/"folder"/"nested.txt").write_text("nested")
         subprocess.run([sys.executable,str(ROOT/"linux/alist_init.py"),str(binary),str(data),str(root/"alist-admin-pass.txt")],check=True)
@@ -68,15 +69,33 @@ def main():
             alist=start([str(binary),"server","--data",str(data)])
             wait(lambda:urlopen(abase+"/ping",timeout=1).read()==b"pong")
             token=call(abase,"/api/auth/login",{"username":"admin","password":password})["token"]
-            call(abase,"/api/admin/storage/create",{"mount_path":"/test","driver":"Local",
+            call(abase,"/api/admin/storage/create",{"mount_path":"/quark","driver":"Local",
                  "remark":"test","webdav_policy":"native_proxy","cache_expiration":0,
                  "addition":json.dumps({"root_folder_path":str(source),"show_hidden":True})},token)
             sid="s"+str(call(abase,"/api/admin/storage/list",token=token)["content"][0]["id"])
+            # Simulate both installed namespaces having conflicting opaque IDs.
+            for name,ids in [(f"fp-idmap-{sid}.json",{"f1":"hello.txt","f2":"folder","f3":"alias-source.txt"}),
+                             ("fp-idmap.json",{"f1":"alias-source.txt","f2":"hello.txt","f3":"folder"})]:
+                (root/name).write_text(json.dumps({"idToPath":ids,"pathToId":{p:i for i,p in ids.items()},"nextId":5}))
             bridge_args=["node",str(ROOT/"shared/bridge/alist-bridge.js"),"--port",str(bp),"--alist",abase]
             bridge_env={**os.environ,"FP_DATA_DIR":str(root)}
             bridge=start(bridge_args,bridge_env)
             client=Bridge(sid,password,bbase)
             wait(lambda:client.storages())
+            alias=Bridge("quark",password,bbase)
+            assert client.child("","hello.txt").id=="f1"
+            assert alias.child("","hello.txt").id=="f2"
+            assert alias.child("","alias-source.txt").id=="f1"
+            source_entry=alias.stat("f1")
+            with alias.request("MOVE",alias.url("f1"),headers={"Destination":client.url("","alias-renamed.txt"),"Overwrite":"F","X-CloudWeft-Base-Version":source_entry.version}):pass
+            assert client.stat("f3").name=="alias-renamed.txt"
+            assert alias.stat("f1").name=="alias-renamed.txt"
+            client.remove("f3",client.stat("f3").version)
+            from urllib.error import HTTPError
+            try:alias.stat("f1")
+            except HTTPError as e:assert e.code==404
+            else:raise AssertionError("Deleted legacy identity unexpectedly resolved")
+            print("PASS shared identity authority with conflicting legacy aliases",flush=True)
             mount_args=[sys.executable,str(ROOT/"linux/native_mount.py"),sid,str(target),str(root/"cache"),
                         "--password-file",str(root/"alist-admin-pass.txt"),"--bridge",bbase]
             mount=start(mount_args)
@@ -103,6 +122,7 @@ def main():
             print("PASS pinned offline read, edit, local create, process restart",flush=True)
             bridge=start(bridge_args,bridge_env)
             wait(lambda:client.storages())
+            assert alias.stat("f2").name=="hello.txt"
             wait(lambda:(source/"hello.txt").read_text()=="offline edit")
             wait(lambda:(source/"offline-new.txt").read_text()=="created offline")
             wait(lambda:os.getxattr(target/"offline-new.txt","user.cloudweft.status")==b"cached")
