@@ -20,6 +20,9 @@ class PathStore:
     def url(self,relative=""):
         return self.bridge.path_url("/".join((*self.root,*segments(relative))))
 
+    def entries(self, relative=""):
+        return self.bridge.entries_path("/".join((*self.root,*segments(relative))))
+
     def _child(self,parent,name):
         try:
             return self.bridge.child(parent,name)

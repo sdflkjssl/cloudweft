@@ -55,6 +55,20 @@ class Bridge:
             raise OSError("Bridge returned an unexpected path identity")
         return rows[0]
 
+    def entries_path(self, relative=""):
+        """Read a directory through one depth-one request, without FUSE traversal."""
+        from .paths import segments
+        parts=segments(relative)
+        with self.request("PROPFIND", self.path_url(relative), headers={"Depth":"1"}) as response:
+            rows=self.parse_entries(response.read())
+        if not rows or not rows[0].directory or (parts and (not rows[0].id or rows[0].name!=parts[-1])) or (not parts and rows[0].id):
+            raise OSError("Bridge returned an unexpected directory identity")
+        parent=rows[0].id
+        children=[entry for entry in rows[1:] if entry.id!=parent]
+        if any(not entry.id or entry.parent!=parent or not entry.name or "/" in entry.name or "\\" in entry.name for entry in children):
+            raise OSError("Bridge returned an unexpected child identity")
+        return children
+
     def content_digest(self,item):
         digest=hashlib.sha256()
         with self.request("GET",self.url(item)) as response:
