@@ -20,7 +20,7 @@ function validateManifest(manifest,origin){
   if(!entries.has(shell))throw Error('Missing shell');
   return {revision:manifest.revision,shell,entries};
 }
-function install({scope=root,cachePrefix,manifestPath,entryPaths=['/']}){
+function install({scope=root,cachePrefix,manifestPath,entryPaths=['/'],navigationShells=[]}){
   if(!cachePrefix||!manifestPath)throw Error('Shell cache configuration required');
   const origin=scope.location.origin, meta=cachePrefix+'-meta',pointer=new URL('/__shell-cache-pointer__',origin).href;
   let warming=null;
@@ -84,11 +84,12 @@ function install({scope=root,cachePrefix,manifestPath,entryPaths=['/']}){
     const request=event.request,url=new URL(request.url);
     if(request.method!=='GET'||url.origin!==origin)return;
     if(request.mode==='navigate'){
-      if(!entryPaths.includes(url.pathname))return;
+      const alternate=navigationShells.find(item=>item.path===url.pathname&&Object.entries(item.query||{}).every(([key,value])=>url.searchParams.get(key)===value));
+      if(!alternate&&!entryPaths.includes(url.pathname))return;
       event.respondWith((async()=>{
         try{return await scope.fetch(request);}
         catch(error){
-          const manifest=await active(),shell=manifest&&await cached(manifest,manifest.shell);
+          const manifest=await active(),shell=manifest&&await cached(manifest,alternate?new URL(alternate.shell,origin).href:manifest.shell);
           if(shell)return shell;
           throw error;
         }

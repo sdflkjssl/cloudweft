@@ -32,7 +32,9 @@ test('atomic shell releases, network failure fallback and no private response ca
   if(files.has(url.pathname+url.search)){assert.equal(opts.credentials,'omit');return new Response(files.get(url.pathname+url.search),{headers:{'X-CloudWeft-Public-Asset':bad?'0':'1'}})}
   return new Response('private',{status:403})
  }
- const engine=install({scope,cachePrefix:'test-shell',manifestPath:'/manifest'})
+ const engine=install({scope,cachePrefix:'test-shell',manifestPath:'/manifest',navigationShells:[{path:'/editor/',query:{mode:'text'},shell:'/editor-neutral.html'}]})
+ m.assets.push({url:'/editor-neutral.html',sha256:hash('editor shell')})
+ files.set('/editor-neutral.html','editor shell')
  await engine.warm();assert.equal((await engine.active()).revision,m.revision)
  const old=m,oldFiles=files
  m=manifest('shell two','script two');files=new Map([[m.shell,'shell two'],[m.assets[1].url,'script two']]);bad=true
@@ -42,6 +44,7 @@ test('atomic shell releases, network failure fallback and no private response ca
   return new Promise((resolve,reject)=>listeners.get('fetch')({request:{url:origin+path,method:'GET',mode,destination},respondWith:promise=>promise.then(resolve,reject)}))
  }
  offline=true;assert.equal(await (await fetch('/','navigate','document')).text(),'shell one')
+ assert.equal(await (await fetch('/editor/?mode=text&doc=private-id','navigate','document')).text(),'editor shell')
  assert.equal(await (await fetch(old.assets[1].url)).text(),'script one')
  await assert.rejects(fetch('/api/private','cors',''))
  offline=false;assert.equal((await fetch('/api/private','cors','')).status,403)
