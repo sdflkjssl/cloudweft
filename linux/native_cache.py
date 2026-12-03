@@ -14,6 +14,7 @@ import logging
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from cache_policy import local_state
 
 class Cache:
     def __init__(self, root: Path, bridge):
@@ -182,13 +183,7 @@ class Cache:
 
     def status(self, ino):
         row = self.item(ino)
-        if row["conflict"]:
-            return "conflict"
-        if row["dirty"]:
-            return "modified"
-        if row["cached"] and self.file(row).is_file() and self.file(row).stat().st_size == row["size"]:
-            return "pinned" if row["pinned"] else "cached"
-        return "online-only"
+        return local_state(row, self.file(row))
 
     def upload_one(self, ino):
         row = self.item(ino)

@@ -210,6 +210,7 @@ chmod 644 "$DESKTOP"
 if command -v nautilus >/dev/null && python3 -c 'import gi;gi.require_version("Nautilus","4.1");from gi.repository import Nautilus' >/dev/null 2>&1; then
     mkdir -p "$DATA/runtime" "$HOME/.local/share/nautilus-python/extensions"
     install -m 644 "$ROOT/linux/cache_status.py" "$DATA/runtime/cache_status.py"
+    install -m 644 "$ROOT/linux/cache_policy.py" "$DATA/runtime/cache_policy.py"
     install -m 644 "$ROOT/linux/cloudweft_actions.py" "$DATA/runtime/cloudweft_actions.py"
     install -m 644 "$ROOT/linux/nautilus/cloudweft_nautilus.py" "$HOME/.local/share/nautilus-python/extensions/cloudweft_nautilus.py"
     ICON_DEST="$HOME/.local/share/icons/hicolor/scalable/emblems"

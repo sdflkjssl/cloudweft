@@ -69,7 +69,7 @@ enum PropfindParser {
             case "href":              current?.href = value
             case "getcontentlength":  current?.length = Int64(value) ?? 0
             case "getlastmodified":   if let d = Self.formatter.date(from: value) { current?.modified = d }
-            case "getetag":           current?.etag = value.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            case "getetag":           current?.etag = value
             case "fileid":            current?.fileID = value
             case "parentid":          current?.parentID = value
             case "resourcetype":      inResourceType = false

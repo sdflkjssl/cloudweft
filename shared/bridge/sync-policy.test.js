@@ -14,6 +14,10 @@ test('conditional create and base-version checks',()=>{
   assert.equal(checkPrecondition({'x-cloudweft-base-version':'v1'},'v2'),412);
   assert.equal(checkPrecondition({'x-cloudweft-base-version':'v1'},null),412);
   assert.equal(checkPrecondition({'x-cloudweft-base-version':''},'v1'),412);
+  assert.equal(checkPrecondition({'x-cloudweft-base-version':'tag'},'"tag"'),0);
+  assert.equal(checkPrecondition({'x-cloudweft-base-version':'"tag"'},'"tag"'),0);
+  assert.equal(checkPrecondition({'x-cloudweft-base-version':'tag'},'W/"tag"'),412);
+  assert.equal(checkPrecondition({'x-cloudweft-base-version':'"other"'},'"tag"'),412);
   assert.notEqual(versionFor('','date','1'),versionFor('','date','2'));
 });
 test('serialized mutations',async()=>{

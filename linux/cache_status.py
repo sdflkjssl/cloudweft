@@ -5,6 +5,7 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from cache_policy import local_state
 
 HOME=Path.home()
 CONFIG=Path(os.environ.get("CLOUDWEFT_CONFIG_DIR",HOME/".config/cloudweft"))
@@ -42,11 +43,5 @@ def state(path, *, is_directory=False, roots_path=None, cache_dir=None):
                 if row is None: return "online-only"
                 parent=row["id"]
             if row is None: return "online-only"
-            if row["conflict"]: return "conflict"
-            file=root/"files"/str(row["ino"])
-            if row["dirty"]:
-                return "modified" if file.is_file() else "conflict"
-            if row["cached"] and file.is_file() and file.stat().st_size==row["size"]:
-                return "pinned" if row["pinned"] else "cached"
-            return "online-only"
+            return local_state(row, root/"files"/str(row["ino"]))
     except (OSError,sqlite3.Error,ValueError): return "online-only"

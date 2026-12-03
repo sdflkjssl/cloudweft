@@ -1,0 +1,17 @@
+{
+  "name": "@sdflkjssl/cloudweft-core",
+  "version": "0.1.0",
+  "description": "Business-neutral CloudWeft persistence and sync primitives",
+  "license": "MIT",
+  "type": "commonjs",
+  "exports": {
+    "./offline": "./shared/client/offline.mjs"
+  },
+  "files": [
+    "shared/client/offline.mjs",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test shared/client/offline.test.mjs shared/bridge/sync-policy.test.js"
+  }
+}

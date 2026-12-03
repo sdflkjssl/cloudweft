@@ -55,6 +55,12 @@ class CacheStatusTest(unittest.TestCase):
         self.store.observe(Entry("f1","","hello.txt",False,11,2,"v2"))
         self.assertEqual(self.state(),"conflict")
         self.assertEqual(self.store.file(self.row).read_bytes(),b"abcdefghij")
+    def test_dirty_missing_content_same_status_in_both_adapters(self):
+        self.materialize()
+        self.store.mark_dirty(self.ino)
+        self.store.file(self.row).unlink()
+        self.assertEqual(self.state(),"conflict")
+        self.assertEqual(self.store.status(self.ino),self.state())
     def test_outside(self):
         self.assertIsNone(self.state("../private.txt"))
     def test_cache_missing(self):

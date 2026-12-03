@@ -11,10 +11,22 @@ function versionFor(etag, modified, size) {
   return etag || 'cw-' + crypto.createHash('sha256').update(JSON.stringify([modified, size])).digest('hex');
 }
 
+// Legacy clients may have removed the outer quotes of a strong DAV ETag.
+// Keep the authoritative token intact; never equate weak and strong versions.
+function equivalentVersion(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  if (a === b) return true;
+  const strong = /^"([^"]+)"$/;
+  const aa = strong.exec(a), bb = strong.exec(b);
+  if (aa && !bb) return aa[1] === b;
+  if (bb && !aa) return bb[1] === a;
+  return false;
+}
+
 function checkPrecondition(headers, current) {
   if (headers['if-none-match'] === '*' && current !== null) return 412;
   const base = headers['x-cloudweft-base-version'];
-  if (base !== undefined && (!base || current === null || current !== base)) return 412;
+  if (base !== undefined && (!base || current === null || !equivalentVersion(base, current))) return 412;
   return 0;
 }
 
