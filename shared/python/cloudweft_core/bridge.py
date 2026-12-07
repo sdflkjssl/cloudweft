@@ -69,6 +69,32 @@ class Bridge:
             raise OSError("Bridge returned an unexpected child identity")
         return children
 
+    def page_path(self, relative="", *, page=1, size=48, refresh=False):
+        """Native bounded page; does not materialize the entire DAV directory."""
+        from urllib.parse import urlencode
+        if type(page) is not int or page<1 or type(size) is not int or not 1<=size<=100:
+            raise ValueError("Invalid directory page")
+        query=urlencode({"cloudweft_page":page,"size":size,"refresh":int(refresh)})
+        with self.request("GET",self.path_url(relative)+"?"+query) as response:
+            data=json.load(response)
+        if not isinstance(data.get("items"),list) or not isinstance(data.get("total"),int):
+            raise OSError("Invalid native directory page")
+        return data
+
+    def open_path(self, relative, *, offset=None, length=None, range_header=None):
+        """Read through the shared native file route without parent enumeration."""
+        import re
+        headers={}
+        if range_header is not None:
+            if offset is not None or not re.fullmatch(r"bytes=(?:\d+-\d*|-\d+)",range_header):
+                raise ValueError("Invalid byte range")
+            headers["Range"]=range_header
+        if offset is not None:
+            if type(offset) is not int or offset<0 or (length is not None and (type(length) is not int or length<1)):
+                raise ValueError("Invalid byte range")
+            headers["Range"]=f"bytes={offset}-{offset+length-1 if length is not None else ''}"
+        return self.request("GET",self.path_url(relative)+"?cloudweft_read=1",headers=headers)
+
     def content_digest(self,item):
         digest=hashlib.sha256()
         with self.request("GET",self.url(item)) as response:

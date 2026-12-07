@@ -410,6 +410,11 @@ async function alistMove(provider, sourceRel, destinationRel, overwrite) {
   }
 }
 
+const {QuarkPaging}=require('./quark-paging');
+const quarkPaging=new QuarkPaging({configuration:async id=>{
+  const rows=await storageList(await alistAdminToken());
+  return rows.find(s=>'s'+Number(s.id)===id);
+}});
 async function alistFileLink(provider, relPath) {
   const token = await alistAdminToken();
   const fullPath = provider.mountPath + (relPath ? '/' + relPath : '');
@@ -439,8 +444,8 @@ function directDownloadHeaders(provider, link, range) {
   return headers;
 }
 
-async function directProxyDownload(provider, res, relPath, range) {
-  const link = await alistFileLink(provider, relPath);
+async function directProxyDownload(provider, res, relPath, range, knownLink=null) {
+  const link = knownLink || await alistFileLink(provider, relPath);
   const response = await fetch(link.url, {
     headers: directDownloadHeaders(provider, link, range),
     redirect: 'follow',
@@ -634,6 +639,26 @@ const server = http.createServer(async (req, res) => {
   const found = resolve(state, providerPath);
   if (!found) return send(res, 404, 'Not found');
   const { target, parentDir, name } = found;
+  // Private, authenticated extension of the shared DAV path API. Existing
+  // DAV callers and mutation/version semantics remain unchanged.
+  if(req.method==='GET'&&url.searchParams.has('cloudweft_page')){
+    if(provider.driver!=='Quark')return sendJSON(res,501,{error:'Native paging unavailable'});
+    if(req.headers.authorization!==alistWebDAVAuthorization())return sendJSON(res,403,{error:'Storage authorization required'});
+    try{
+      const page=Number(url.searchParams.get('cloudweft_page')),size=Number(url.searchParams.get('size')||48);
+      const result=await quarkPaging.list(state.storageId,target,page,size,url.searchParams.get('refresh')==='1');
+      const items=result.items.map(({fid,category,...item})=>({...item,id:state.idForPath(item.path),parent:target?state.idForPath(target):''}));
+      state.save();
+      return sendJSON(res,200,{items,total:result.total,next:result.next});
+    }catch(error){return sendJSON(res,503,{error:String(error.message).slice(0,180)})}
+  }
+  if(req.method==='GET'&&url.searchParams.get('cloudweft_read')==='1'){
+    if(provider.driver!=='Quark')return sendJSON(res,501,{error:'Native read unavailable'});
+    if(req.headers.authorization!==alistWebDAVAuthorization())return sendJSON(res,403,{error:'Storage authorization required'});
+    try{return await directProxyDownload(provider,res,target,req.headers.range||null,await quarkPaging.link(state.storageId,target))}
+    catch(error){if(!res.headersSent)return sendJSON(res,503,{error:'Remote file read unavailable'});res.destroy();return}
+  }
+  if(['PUT','DELETE','MOVE','MKCOL'].includes(req.method))quarkPaging.invalidate();
   console.log(`[${provider.id}]`, req.method, providerPath, '->', JSON.stringify(target));
 
   // Serialize mutations across aliases of the same AList storage. The lock is

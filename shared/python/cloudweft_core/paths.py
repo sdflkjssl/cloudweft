@@ -23,6 +23,12 @@ class PathStore:
     def entries(self, relative=""):
         return self.bridge.entries_path("/".join((*self.root,*segments(relative))))
 
+    def page(self,relative="",*,page=1,size=48,refresh=False):
+        return self.bridge.page_path("/".join((*self.root,*segments(relative))),page=page,size=size,refresh=refresh)
+
+    def open(self,relative,*,offset=None,length=None,range_header=None):
+        return self.bridge.open_path("/".join((*self.root,*segments(relative))),offset=offset,length=length,range_header=range_header)
+
     def _child(self,parent,name):
         try:
             return self.bridge.child(parent,name)
