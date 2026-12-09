@@ -71,30 +71,79 @@ export function createOfflineStore({store,databaseName,crypto=globalThis.crypto,
     return result
   }
   const cacheId=(account,url)=>JSON.stringify([namespace,account,'cache',url])
-  async function cacheResponse(account,url,response){
+  let cacheTail=Promise.resolve(),cacheGeneration=0
+  const serialCache=fn=>{const result=cacheTail.then(fn);cacheTail=result.catch(()=>{});return result}
+  async function cacheResponse(account,url,response,{pin=null}={}){
     const s=session
     if(!store.cachePut||!s||s.account!==account||response.status!==200)return
-    const text=await response.text()
+    const generation=cacheGeneration
     const mime=response.headers.get('Content-Type')||''
-    if(!acceptMime(mime)||text.length>maxText||!active(s))return
+    if(!acceptMime(mime))return false
+    const bytes=new Uint8Array(await response.arrayBuffer())
+    if(bytes.byteLength>maxRecordBytes||(/^(application\/(?:json|geo\+json)|text\/plain)/i.test(mime)&&bytes.byteLength>maxText)||!active(s))return false
+    const metadata=encoder.encode(JSON.stringify({...captureHeaders(response),mime,binary:true}))
+    const data=new Uint8Array(4+metadata.length+bytes.length)
+    new DataView(data.buffer).setUint32(0,metadata.length);data.set(metadata,4);data.set(bytes,4+metadata.length)
+    if(data.byteLength+16>maxBytes)return false
     const id=cacheId(account,url),iv=crypto.getRandomValues(new Uint8Array(12))
-    const data=encoder.encode(JSON.stringify({...captureHeaders(response),body:text,mime}))
-    if(data.byteLength>maxRecordBytes||data.byteLength+16>maxBytes)return
     const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad(account,id)},s.key,data)
-    if(!active(s))return
-    const rows=(await store.cacheAll()).filter(r=>r.namespace===namespace&&r.account===account&&r.id!==id).sort((a,b)=>a.createdAt-b.createdAt)
-    let total=rows.reduce((n,r)=>n+r.ciphertext.byteLength,0)+ciphertext.byteLength
-    while(rows.length>=maxEntries||total>maxBytes){const row=rows.shift();if(!row)break;total-=row.ciphertext.byteLength;await store.cacheRemove(row.id)}
-    if(active(s))await store.cachePut({id,account,namespace,iv,ciphertext,createdAt:Date.now()})
+    return serialCache(async()=>{
+      if(!active(s)||generation!==cacheGeneration)return false
+      const all=(await store.cacheAll()).filter(r=>r.namespace===namespace&&r.account===account)
+      const previous=all.find(r=>r.id===id)
+      const pins=[...new Set([...(previous?.pins||[]),...(pin?[String(pin)]:[])])]
+      const rows=all.filter(r=>r.id!==id).sort((a,b)=>a.createdAt-b.createdAt)
+      let total=rows.reduce((n,r)=>n+r.ciphertext.byteLength,0)+ciphertext.byteLength
+      const evictions=[]
+      while(rows.length>=maxEntries||total>maxBytes){
+        const index=rows.findIndex(r=>!r.pins?.length)
+        if(index<0)return false
+        const [row]=rows.splice(index,1);total-=row.ciphertext.byteLength;evictions.push(row)
+      }
+      if(!active(s)||generation!==cacheGeneration)return false
+      for(const row of evictions)await store.cacheRemove(row.id)
+      if(!active(s)||generation!==cacheGeneration)return false
+      await store.cachePut({id,account,namespace,iv,ciphertext,createdAt:Date.now(),pins,format:2})
+      return true
+    })
   }
   async function readResponse(account,url,{maxAge=ttl}={}){
     const s=session;if(!store.cacheGet||!s||s.account!==account)return null
     const row=await store.cacheGet(cacheId(account,url))
-    if(!row||!active(s)||Date.now()-row.createdAt>maxAge)return null
+    if(!row||!active(s)||(!row.pins?.length&&Date.now()-row.createdAt>maxAge))return null
     try{
-      const value=await decode(s,row);if(!active(s))return null
-      return new Response(value.body,{status:200,headers:{'Content-Type':value.mime,...restoreHeaders(value),'Cache-Control':'no-store'}})
+      let value,body
+      if(row.format===2){
+        const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData:aad(account,row.id)},s.key,row.ciphertext)
+        const size=new DataView(plain).getUint32(0)
+        value=JSON.parse(decoder.decode(new Uint8Array(plain,4,size)));body=plain.slice(4+size)
+      }else{value=await decode(s,row);body=value.body}
+      if(!active(s))return null
+      return new Response(body,{status:200,headers:{'Content-Type':value.mime,...restoreHeaders(value),'Cache-Control':'no-store'}})
     }catch{return null}
+  }
+  async function cacheSummary(account){
+    const s=session;if(!s||s.account!==account)return {count:0,bytes:0,pins:{}}
+    const rows=(await store.cacheAll()).filter(r=>r.namespace===namespace&&r.account===account)
+    if(!active(s))return {count:0,bytes:0,pins:{}}
+    const pins=Object.create(null)
+    for(const row of rows)for(const pin of row.pins||[])pins[pin]=(pins[pin]||0)+1
+    return {count:rows.length,bytes:rows.reduce((sum,row)=>sum+row.ciphertext.byteLength,0),pins}
+  }
+  async function clearCache(account,{pin}={}){
+    const s=session;if(!s||s.account!==account)throw Error('Cache scope unavailable')
+    ++cacheGeneration
+    return serialCache(async()=>{
+      const rows=(await store.cacheAll()).filter(r=>r.namespace===namespace&&r.account===account)
+      for(const row of rows){
+        if(!active(s))throw Error('Cache scope changed')
+        if(pin===undefined)await store.cacheRemove(row.id)
+        else if(row.pins?.includes(pin)){
+          const pins=row.pins.filter(value=>value!==pin)
+          if(pins.length)await store.cachePut({...row,pins});else await store.cacheRemove(row.id)
+        }
+      }
+    })
   }
   async function discard(id){const s=session;const rows=await entries(s);if(s&&active(s)&&rows.some(row=>row.id===id)){await store.remove(id);changed()}}
   async function replay({verify,send,retryId}={}){
@@ -118,5 +167,5 @@ export function createOfflineStore({store,databaseName,crypto=globalThis.crypto,
       }
     }finally{working=false;changed()}
   }
-  return {bind,clear,enqueue,list,discard,replay,cacheResponse,readResponse,idFor:(account,requestId)=>JSON.stringify([namespace,account,requestId]),subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},get busy(){return working}}
+  return {bind,clear,enqueue,list,discard,replay,cacheResponse,readResponse,cacheSummary,clearCache,idFor:(account,requestId)=>JSON.stringify([namespace,account,requestId]),subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},get busy(){return working}}
 }
