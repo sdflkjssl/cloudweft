@@ -54,6 +54,21 @@ test('persistent pinned binary content, shared pin groups, capacity and scoped c
  await q.clearCache('a',{pin:'two'})
  assert.equal((await q.cacheSummary('a')).count,0)
 })
+test('cache inventory and quota checks never read the complete encrypted payload collection',async()=>{
+ const store=memoryStore(),key='ac'.repeat(32)
+ store.cacheMetadata=async()=>[...store.cache.values()].map(({ciphertext,...r})=>({...r,bytes:ciphertext.byteLength}))
+ store.cacheAll=async()=>assert.fail('unexpected full ciphertext scan')
+ const q=createOfflineStore({store,crypto:webcrypto,namespace:'inventory',cachePolicy:{maxBytes:1024*1024,acceptMime:()=>true}})
+ await q.bind('a',key)
+ assert.equal(await q.cacheResponse('a','https://example.invalid/song',new Response(Uint8Array.of(1,2,3)),{pin:'folder'}),true)
+ const [row]=await q.cacheInventory('a')
+ assert.equal(row.url,'https://example.invalid/song')
+ assert.deepEqual(row.pins,['folder']);assert.ok(row.bytes>3)
+ assert.equal((await q.cacheSummary('a')).bytes,row.bytes)
+ assert.deepEqual(await q.cacheInventory('b'),[])
+ await q.clearCache('a',{pin:'folder'});assert.deepEqual(await q.cacheInventory('a'),[])
+})
+
 test('cache headers and access policy belong to the consumer',async()=>{
  const store=memoryStore(),key='ac'.repeat(32)
  const q=createOfflineStore({store,crypto:webcrypto,namespace:'another-app',cachePolicy:{captureHeaders:r=>({version:r.headers.get('X-Test-Version')}),restoreHeaders:v=>({'X-Test-Version':v.version})}})
