@@ -96,6 +96,18 @@ class QuarkPaging {
   if(url.protocol!=='https:'||url.username||url.password)throw Error('Invalid Quark download URL');
   return {url:url.href,size:file.size,headers:{Cookie:a.cookie,Referer:REFERER,'User-Agent':UA}}
  }
+ // Only advertise file-scoped links that work without any account headers.
+ // The caller must be authorized separately; provider cookies never leave this adapter.
+ async publicLink(storage,relative){
+  const link=await this.link(storage,relative);
+  if(!Number.isSafeInteger(link.size)||link.size<=0)return null;
+  try{
+   const response=await this.fetcher(link.url,{headers:{Range:'bytes=0-0'},redirect:'error',signal:AbortSignal.timeout(8000)});
+   const valid=response.status===206&&response.headers.get('content-range')==='bytes 0-0/'+link.size;
+   await response.body?.cancel();
+   return valid?{url:link.url}:null
+  }catch{return null}
+ }
  invalidate(){this.cache.clear();this.pages.clear()}
 }
 module.exports={QuarkPaging};

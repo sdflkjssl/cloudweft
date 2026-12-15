@@ -652,6 +652,14 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res,200,{items,total:result.total,next:result.next});
     }catch(error){return sendJSON(res,503,{error:String(error.message).slice(0,180)})}
   }
+  if(req.method==='GET'&&url.searchParams.get('cloudweft_direct')==='1'){
+    if(provider.driver!=='Quark')return sendJSON(res,200,{url:null});
+    if(req.headers.authorization!==alistWebDAVAuthorization())return sendJSON(res,403,{error:'Storage authorization required'});
+    try{
+      const link=await quarkPaging.publicLink(state.storageId,target);
+      return sendJSON(res,200,{url:link?.url||null})
+    }catch{return sendJSON(res,200,{url:null})}
+  }
   if(req.method==='GET'&&url.searchParams.get('cloudweft_read')==='1'){
     if(provider.driver!=='Quark')return sendJSON(res,501,{error:'Native read unavailable'});
     if(req.headers.authorization!==alistWebDAVAuthorization())return sendJSON(res,403,{error:'Storage authorization required'});

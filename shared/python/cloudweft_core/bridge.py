@@ -81,6 +81,18 @@ class Bridge:
             raise OSError("Invalid native directory page")
         return data
 
+    def direct_path(self, relative):
+        """Return a verified header-free, file-scoped download URL or None."""
+        from urllib.parse import urlsplit
+        with self.request("GET", self.path_url(relative)+"?cloudweft_direct=1") as response:
+            url=json.load(response).get("url")
+        if not url:
+            return None
+        parsed=urlsplit(url)
+        if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:
+            raise OSError("Invalid direct file link")
+        return url
+
     def open_path(self, relative, *, offset=None, length=None, range_header=None):
         """Read through the shared native file route without parent enumeration."""
         import re

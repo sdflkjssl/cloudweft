@@ -26,6 +26,9 @@ class PathStore:
     def page(self,relative="",*,page=1,size=48,refresh=False):
         return self.bridge.page_path("/".join((*self.root,*segments(relative))),page=page,size=size,refresh=refresh)
 
+    def direct(self,relative):
+        return self.bridge.direct_path("/".join((*self.root,*segments(relative))))
+
     def open(self,relative,*,offset=None,length=None,range_header=None):
         return self.bridge.open_path("/".join((*self.root,*segments(relative))),offset=offset,length=length,range_header=range_header)
 
