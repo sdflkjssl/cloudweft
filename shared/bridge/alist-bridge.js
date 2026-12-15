@@ -411,7 +411,7 @@ async function alistMove(provider, sourceRel, destinationRel, overwrite) {
 }
 
 const {QuarkPaging}=require('./quark-paging');
-const quarkPaging=new QuarkPaging({configuration:async id=>{
+const quarkPaging=new QuarkPaging({cacheFile:path.join(DATA_DIR,'quark-native-lookup-v1.json'),configuration:async id=>{
   const rows=await storageList(await alistAdminToken());
   return rows.find(s=>'s'+Number(s.id)===id);
 }});
@@ -666,7 +666,7 @@ const server = http.createServer(async (req, res) => {
     try{return await directProxyDownload(provider,res,target,req.headers.range||null,await quarkPaging.link(state.storageId,target))}
     catch(error){if(!res.headersSent)return sendJSON(res,503,{error:'Remote file read unavailable'});res.destroy();return}
   }
-  if(['PUT','DELETE','MOVE','MKCOL'].includes(req.method))quarkPaging.invalidate();
+  const changedPaths=[];
   console.log(`[${provider.id}]`, req.method, providerPath, '->', JSON.stringify(target));
 
   // Serialize mutations across aliases of the same AList storage. The lock is
@@ -674,8 +674,18 @@ const server = http.createServer(async (req, res) => {
   if (['PUT','DELETE','MOVE','MKCOL'].includes(req.method)) {
     const release = await mutationLocks.acquire(state.storageId);
     if (res.destroyed) { release(); return; }
+    if(provider.driver==='Quark'){
+      changedPaths.push(target||(parentDir?parentDir+'/'+name:name)||'');
+      quarkPaging.invalidate(state.storageId,changedPaths);
+    }
     let released = false;
-    const unlock = () => { if (!released) { released = true; release(); } };
+    const unlock = () => {
+      if (!released) {
+        released = true;
+        if(changedPaths.length)quarkPaging.invalidate(state.storageId,changedPaths);
+        release();
+      }
+    };
     res.once('finish', unlock);
     res.once('close', unlock);
     if (req.headers['x-cloudweft-base-version'] !== undefined || req.headers['if-none-match'] === '*') {
@@ -826,6 +836,10 @@ const server = http.createServer(async (req, res) => {
       if (finalRel === null || finalRel === undefined) return send(res, 409, 'Bad Destination');
       if (target === finalRel) return send(res, 204, '');
       if(!target||!finalRel||finalRel.startsWith(target+'/')||target.startsWith(finalRel+'/'))return send(res,409,'Invalid move');
+      if(provider.driver==='Quark'){
+        changedPaths.push(finalRel);
+        quarkPaging.invalidate(state.storageId,[finalRel]);
+      }
       if ((req.headers.overwrite || 'T') === 'F') {
         const status = await new Promise(resolve => propfindAndRewrite(provider, state, finalRel, '0',
           (_xml, code) => resolve(code)));

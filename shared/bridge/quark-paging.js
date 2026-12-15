@@ -4,6 +4,11 @@
 // revision 92e745360766cce32564f94a468cb576f577d27e.
 // AList's public fs/list first materializes all upstream pages; this adapter
 // requests one provider page and reuses the configured storage credential.
+const fs=require('node:fs');
+const crypto=require('node:crypto');
+const {atomicJSON}=require('./sync-policy');
+const LOOKUP_AGE=24*60*60*1000;
+const LOOKUP_CAP=60000;
 const API='https://drive.quark.cn/1/clouddrive';
 const REFERER='https://pan.quark.cn';
 const UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch';
@@ -14,8 +19,35 @@ const decode=s=>String(s).replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
  return n>=0&&n<=0x10ffff?String.fromCodePoint(n):t;
 });
 class QuarkPaging {
- constructor({configuration,fetcher=fetch,clock=Date.now}={}){
+ constructor({configuration,fetcher=fetch,clock=Date.now,cacheFile=null}={}){
   this.configuration=configuration;this.fetcher=fetcher;this.clock=clock;this.cache=new Map();this.pages=new Map();this.pending=new Map();
+  this.cacheFile=cacheFile;this.cacheTimer=null;this.epoch=0;
+  this.restoreLookup();
+ }
+ restoreLookup(){
+  if(!this.cacheFile)return;
+  try{
+   const rows=JSON.parse(fs.readFileSync(this.cacheFile,'utf8'));
+   if(!Array.isArray(rows)||rows.length>LOOKUP_CAP)return;
+   for(const row of rows){
+    if(!Array.isArray(row)||row.length!==2)continue;
+    const [key,entry]=row,v=entry?.value;
+    if(typeof key!=='string'||!Number.isFinite(entry?.at)||entry.at>this.clock()||this.clock()-entry.at>=LOOKUP_AGE||!v)continue;
+    if(!safeName(v.name)||typeof v.fid!=='string'||!v.fid||typeof v.path!=='string'||!v.path.split('/').every(safeName)||typeof v.directory!=='boolean')continue;
+    if(!key.endsWith('\0'+v.path))continue;
+    this.cache.set(key,entry);
+   }
+  }catch(error){if(error.code!=='ENOENT')console.warn('Quark lookup cache unavailable')}
+ }
+ persistLookup(){
+  if(!this.cacheFile)return;
+  const rows=[...this.cache].filter(([,entry])=>this.clock()-entry.at<LOOKUP_AGE);
+  try{atomicJSON(this.cacheFile,rows)}catch{console.warn('Quark lookup cache write unavailable')}
+ }
+ scheduleLookup(){
+  if(!this.cacheFile||this.cacheTimer)return;
+  this.cacheTimer=setTimeout(()=>{this.cacheTimer=null;this.persistLookup()},1500);
+  this.cacheTimer.unref?.();
  }
  async config(storage){
   const row=await this.configuration(storage);
@@ -24,7 +56,8 @@ class QuarkPaging {
   if(!a?.cookie||!a.root_folder_id)throw Error('Quark configuration unavailable');
   return a;
  }
- key(storage,a,path){return String(storage)+'\0'+a.root_folder_id+'\0'+path}
+ // Scope cached identities to the actual credential and mount; never persist the credential.
+ key(storage,a,path){return String(storage)+'\0'+crypto.createHash('sha256').update(a.cookie).digest('hex')+'\0'+a.root_folder_id+'\0'+path}
  get(map,key,age){const hit=map.get(key);return hit&&this.clock()-hit.at<age?hit.value:null}
  put(map,key,value,cap){map.delete(key);map.set(key,{at:this.clock(),value});while(map.size>cap)map.delete(map.keys().next().value)}
  async request(a,route,query={},body){
@@ -39,6 +72,7 @@ class QuarkPaging {
   const key=this.key(storage,a,parent)+'\0'+page+'\0'+size;
   if(!refresh){const hit=this.get(this.pages,key,30000);if(hit)return hit}
   if(this.pending.has(key))return this.pending.get(key);
+  const epoch=this.epoch;
   const task=(async()=>{
    const query={pdir_fid:fid,_size:size,_page:page,_fetch_total:1,fetch_all_file:1,fetch_risk_file_name:1};
    if(['file_type','file_name','updated_at'].includes(a.order_by))query._sort='file_type:asc,'+a.order_by+':'+(a.order_direction==='desc'?'desc':'asc');
@@ -49,14 +83,15 @@ class QuarkPaging {
     const name=decode(x.file_name);
     if(!safeName(name)||typeof x.fid!=='string'||!x.fid)throw Error('Invalid remote directory entry');
     const item={name,path:parent?parent+'/'+name:name,fid:x.fid,directory:!x.file,size:Number(x.size||0),modified:Math.floor(Number(x.updated_at||0)/1000),category:Number(x.category||0)};
-    this.put(this.cache,this.key(storage,a,item.path),item,60000);
+    if(epoch===this.epoch)this.put(this.cache,this.key(storage,a,item.path),item,LOOKUP_CAP);
     return item
    });
    const result={total,items,next:page*size<total?page+1:null};
-   this.put(this.pages,key,result,128);return result
+   if(epoch===this.epoch){this.put(this.pages,key,result,128);this.scheduleLookup()}
+   return result
   })();
   this.pending.set(key,task);
-  try{return await task}finally{this.pending.delete(key)}
+  try{return await task}finally{if(this.pending.get(key)===task)this.pending.delete(key)}
  }
  async resolve(storage,a,relative){
   if(!relative)return {fid:a.root_folder_id,path:'',directory:true};
@@ -66,7 +101,7 @@ class QuarkPaging {
   for(const name of parts){
    if(!parent.directory)throw Error('Not a directory');
    const path=parent.path?parent.path+'/'+name:name;
-   let child=this.get(this.cache,this.key(storage,a,path),24*60*60*1000);
+   let child=this.get(this.cache,this.key(storage,a,path),LOOKUP_AGE);
    if(!child){
     // Stop as soon as the child is located. Never enumerate an entire folder
     // merely to show its first page. Bound uncached path resolution.
@@ -108,6 +143,25 @@ class QuarkPaging {
    return valid?{url:link.url}:null
   }catch{return null}
  }
- invalidate(){this.cache.clear();this.pages.clear()}
+ invalidate(storage=null,targets=null){
+  this.epoch++;this.pending.clear();
+  if(storage===null||!Array.isArray(targets)){
+   this.cache.clear();this.pages.clear();
+   if(this.cacheTimer){clearTimeout(this.cacheTimer);this.cacheTimer=null}
+   if(this.cacheFile){try{fs.unlinkSync(this.cacheFile)}catch(error){if(error.code!=='ENOENT')console.warn('Quark lookup cache invalidation unavailable')}}
+   return
+  }
+  const contains=(candidate,target)=>!target||candidate===target||candidate.startsWith(target+'/');
+  const parents=new Set(targets.map(p=>p.split('/').slice(0,-1).join('/')));
+  let changed=false;
+  for(const [key,entry] of this.cache){
+   if(key.split('\0')[0]===String(storage)&&targets.some(p=>contains(entry.value.path,p))){this.cache.delete(key);changed=true}
+  }
+  for(const key of this.pages.keys()){
+   const [id,,,parent]=key.split('\0');
+   if(id===String(storage)&&(parents.has(parent)||targets.some(p=>contains(parent,p))))this.pages.delete(key)
+  }
+  if(changed)this.persistLookup();
+ }
 }
 module.exports={QuarkPaging};
