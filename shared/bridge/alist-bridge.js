@@ -22,6 +22,7 @@ const path = require('path');
 const { URL } = require('url');
 const { once } = require('events');
 const { Readable } = require('stream');
+const { pipeline } = require('node:stream/promises');
 const { bridgePort, providers, requireProvider } = require('./providers');
 const { versionFor, checkPrecondition, atomicJSON, MutationLocks, snapshot } = require('./sync-policy');
 const mutationLocks = new MutationLocks();
@@ -465,7 +466,9 @@ async function directProxyDownload(provider, res, relPath, range, knownLink=null
   }
   res.writeHead(response.status, headers);
   if (!response.body) return res.end();
-  Readable.fromWeb(response.body).pipe(res);
+  // Await the body transfer so upstream socket errors reach the request handler,
+  // rather than becoming unhandled stream errors that terminate the bridge.
+  await pipeline(Readable.fromWeb(response.body), res);
 }
 
 async function fetchDirectChunk(provider, link, start, end, signal) {
