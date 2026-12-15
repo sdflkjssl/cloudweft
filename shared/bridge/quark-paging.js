@@ -139,8 +139,14 @@ class QuarkPaging {
   try{
    const response=await this.fetcher(link.url,{headers:{Range:'bytes=0-0'},redirect:'error',signal:AbortSignal.timeout(8000)});
    const valid=response.status===206&&response.headers.get('content-range')==='bytes 0-0/'+link.size;
-   await response.body?.cancel();
-   return valid?{url:link.url}:null
+   if(!valid||!response.body){await response.body?.cancel();return null}
+   const reader=response.body.getReader();
+   try{
+    const first=await reader.read();
+    if(first.done||first.value?.byteLength!==1)return null;
+    const end=await reader.read();
+    return end.done?{url:link.url}:null
+   }finally{await reader.cancel().catch(()=>{})}
   }catch{return null}
  }
  invalidate(storage=null,targets=null){

@@ -19,6 +19,8 @@ test('credential-only or wrong-length replies never become client URLs',async()=
  assert.equal(await q.publicLink('s1','photo.jpg'),null);
  q.fetcher=async()=>new Response('x',{status:206,headers:{'Content-Range':'bytes 0-0/99'}});
  assert.equal(await q.publicLink('s1','photo.jpg'),null);
+ q.fetcher=async()=>new Response('xy',{status:206,headers:{'Content-Range':'bytes 0-0/12'}});
+ assert.equal(await q.publicLink('s1','photo.jpg'),null);
  q.fetcher=async()=>{throw Error('network')};
  assert.equal(await q.publicLink('s1','photo.jpg'),null);
 });
