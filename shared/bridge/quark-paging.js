@@ -20,7 +20,7 @@ const decode=s=>String(s).replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi,
 });
 class QuarkPaging {
  constructor({configuration,fetcher=fetch,clock=Date.now,cacheFile=null}={}){
-  this.configuration=configuration;this.fetcher=fetcher;this.clock=clock;this.cache=new Map();this.pages=new Map();this.pending=new Map();
+  this.configuration=configuration;this.fetcher=fetcher;this.clock=clock;this.cache=new Map();this.pages=new Map();this.pending=new Map();this.links=new Map();this.linkPending=new Map();
   this.cacheFile=cacheFile;this.cacheTimer=null;this.epoch=0;
   this.restoreLookup();
  }
@@ -124,12 +124,30 @@ class QuarkPaging {
   return {...batch,items:a.only_list_video_file?batch.items.filter(x=>x.directory||x.category===1):batch.items}
  }
  async link(storage,relative){
-  const a=await this.config(storage),file=await this.resolve(storage,a,relative);
-  if(file.directory)throw Error('Not a file');
-  const result=await this.request(a,'/file/download',{}, {fids:[file.fid]});
-  const url=new URL(result.data?.[0]?.download_url||'');
-  if(url.protocol!=='https:'||url.username||url.password)throw Error('Invalid Quark download URL');
-  return {url:url.href,size:file.size,headers:{Cookie:a.cookie,Referer:REFERER,'User-Agent':UA}}
+  const a=await this.config(storage),key=this.key(storage,a,relative);
+  // Signed provider links stay in memory inside the authorized Bridge.
+  // Multiple ranges of the same file reuse a short-lived link.
+  const hit=this.get(this.links,key,30000);if(hit)return hit;
+  if(this.linkPending.has(key))return this.linkPending.get(key);
+  const epoch=this.epoch;
+  const task=(async()=>{
+   const file=await this.resolve(storage,a,relative);
+   if(file.directory)throw Error('Not a file');
+   const result=await this.request(a,'/file/download',{}, {fids:[file.fid]});
+   const url=new URL(result.data?.[0]?.download_url||'');
+   if(url.protocol!=='https:'||url.username||url.password)throw Error('Invalid Quark download URL');
+   const link={url:url.href,size:file.size,headers:{Cookie:a.cookie,Referer:REFERER,'User-Agent':UA}};
+   if(epoch===this.epoch)this.put(this.links,key,link,256);
+   return link;
+  })();
+  this.linkPending.set(key,task);
+  try{return await task}finally{if(this.linkPending.get(key)===task)this.linkPending.delete(key)}
+ }
+ forgetLink(storage,relative){
+  for(const key of this.links.keys()){
+   const [id,,,path]=key.split('\0');
+   if(id===String(storage)&&path===relative)this.links.delete(key);
+  }
  }
  // Only advertise file-scoped links that work without any account headers.
  // The caller must be authorized separately; provider cookies never leave this adapter.
@@ -150,7 +168,7 @@ class QuarkPaging {
   }catch{return null}
  }
  invalidate(storage=null,targets=null){
-  this.epoch++;this.pending.clear();
+  this.epoch++;this.pending.clear();this.linkPending.clear();this.links.clear();
   if(storage===null||!Array.isArray(targets)){
    this.cache.clear();this.pages.clear();
    if(this.cacheTimer){clearTimeout(this.cacheTimer);this.cacheTimer=null}

@@ -667,7 +667,7 @@ const server = http.createServer(async (req, res) => {
     if(provider.driver!=='Quark')return sendJSON(res,501,{error:'Native read unavailable'});
     if(req.headers.authorization!==alistWebDAVAuthorization())return sendJSON(res,403,{error:'Storage authorization required'});
     try{return await directProxyDownload(provider,res,target,req.headers.range||null,await quarkPaging.link(state.storageId,target))}
-    catch(error){if(!res.headersSent)return sendJSON(res,503,{error:'Remote file read unavailable'});res.destroy();return}
+    catch(error){quarkPaging.forgetLink(state.storageId,target);if(!res.headersSent)return sendJSON(res,503,{error:'Remote file read unavailable'});res.destroy();return}
   }
   const changedPaths=[];
   console.log(`[${provider.id}]`, req.method, providerPath, '->', JSON.stringify(target));
